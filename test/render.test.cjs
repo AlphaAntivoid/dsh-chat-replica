@@ -2109,6 +2109,68 @@ async function main() {
     console.log('PASS 46: jump to bottom with a linear scroll');
   }
 
+  /* --- 47. the footer shows usage instead of the AI disclaimer ------------- */
+  {
+    const session = mount(
+      {
+        'deepseek-chat-ui.threads.v1': JSON.stringify([
+          {
+            id: 't-stats',
+            title: '状态行',
+            updatedAt: 1700000000000,
+            messages: [
+              { id: 's1', role: 'user', text: '你好', at: 1700000000000 },
+              {
+                id: 's2',
+                role: 'assistant',
+                text: '你好呀',
+                at: 1700000000001,
+                usage: { inputTokens: 1000, cacheReadTokens: 400, outputTokens: 200, totalTokens: 1600 },
+              },
+              { id: 's3', role: 'user', text: '再来', at: 1700000000002 },
+              {
+                id: 's4',
+                role: 'assistant',
+                text: '好的',
+                at: 1700000000003,
+                usage: { inputTokens: 500, cacheReadTokens: 600, outputTokens: 100, totalTokens: 1200 },
+              },
+            ],
+          },
+        ]),
+      },
+      {
+        fetch: async (url) => {
+          if (String(url).indexOf('/chat-replica/models') >= 0) {
+            return {
+              ok: true,
+              json: async () => ({
+                providers: [],
+                current: { provider: 'deepseek', model: 'deepseek-chat', contextWindow: 128000 },
+              }),
+              text: async () => '{}',
+            };
+          }
+          return { ok: true, json: async () => ({}), text: async () => '{}' };
+        },
+      },
+    );
+    let tree = renderPanel(session);
+    click(byClass(tree, 'cd-item')[0]);
+    await wait(20);
+    tree = rerender();
+    const stats = byClass(tree, 'cd-stats')[0];
+    assert(stats, 'the composer footer renders a stats line');
+    const statsText = textOf(stats);
+    assert(statsText.indexOf('2 轮') >= 0, 'the stats line counts rounds: ' + statsText);
+    assert(statsText.indexOf('2.8K tok') >= 0, 'the stats line sums tokens: ' + statsText);
+    assert(statsText.indexOf('缓存命中 40%') >= 0, 'the stats line shows the cache share: ' + statsText);
+    assert(byClass(stats, 'cd-meter').length === 1, 'the context ring moved into the stats line');
+    assert(textOf(tree).indexOf('内容由 AI 生成') === -1, 'the AI disclaimer is gone');
+    assert(byClass(tree, 'cd-caveat').length === 0, 'the old disclaimer element is gone');
+    console.log('PASS 47: the footer shows usage instead of the AI disclaimer');
+  }
+
   console.log('\nALL CHECKS PASSED (' + checks + ' assertions)');
 }
 

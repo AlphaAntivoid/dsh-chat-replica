@@ -13,7 +13,7 @@ window.__ModuleLoader__.load({
     const NS = 'deepseek-chat-ui';
     const API = '/chat-replica';
     /** 设置面板底部展示的版本；必须与 package.json 的 version 一致（元数据测试校验）。 */
-    const PLUGIN_VERSION = '1.25.1';
+    const PLUGIN_VERSION = '1.26.0';
     const REPO_URL = 'https://github.com/AlphaAntivoid/dsh-chat-replica';
     const STORE_THREADS = 'deepseek-chat-ui.threads.v1';
     const STORE_ACTIVE = 'deepseek-chat-ui.active.v1';
@@ -156,7 +156,9 @@ window.__ModuleLoader__.load({
       'action.voiceStop': '停止录音',
       'action.retry': '重试',
       'greeting': '今天有什么可以帮到你？',
-      'caveat': '内容由 AI 生成，请仔细甄别',
+      'stats.rounds': '{count} 轮',
+      'stats.tokens': '{count} tok',
+      'stats.cache': '缓存命中 {percent}%',
       'placeholder': '请输入消息',
       'toggle.thinking': '深度思考',
       'toggle.search': '智能搜索',
@@ -349,7 +351,9 @@ window.__ModuleLoader__.load({
       'action.voiceStop': 'Stop recording',
       'action.retry': 'Retry',
       'greeting': 'What can I help you with today?',
-      'caveat': 'Content is AI generated. Please verify important information.',
+      'stats.rounds': '{count} rounds',
+      'stats.tokens': '{count} tok',
+      'stats.cache': 'Cache hit {percent}%',
       'placeholder': 'Enter a message',
       'toggle.thinking': 'Deep thinking',
       'toggle.search': 'Smart search',
@@ -3941,6 +3945,55 @@ window.__ModuleLoader__.load({
 
     /* -------------------------------------------------------------- composer */
 
+    /** DSH 风格的上下文圆环：放在输入框下方的状态行里。 */
+    function ContextMeter(props) {
+      const occupancy = props.occupancy;
+      const t = props.t;
+      const label = t('usage.context')
+        .replace('{percent}', String(occupancy.percent))
+        .replace('{used}', formatTokenCount(occupancy.used))
+        .replace('{window}', formatTokenCount(occupancy.window));
+      return h(
+        'button',
+        {
+          type: 'button',
+          className: 'cd-meter',
+          'aria-haspopup': 'dialog',
+          'aria-label': label,
+          title: label,
+          onClick: function () {
+            props.onOpen();
+          },
+        },
+        h(
+          'svg',
+          { viewBox: '0 0 14 14', width: 14, height: 14, 'aria-hidden': 'true' },
+          h('circle', {
+            cx: 7,
+            cy: 7,
+            r: 5.5,
+            fill: 'none',
+            stroke: 'currentColor',
+            strokeWidth: 2,
+            opacity: 0.25,
+          }),
+          h('circle', {
+            cx: 7,
+            cy: 7,
+            r: 5.5,
+            fill: 'none',
+            stroke: 'currentColor',
+            strokeWidth: 2,
+            strokeLinecap: 'round',
+            strokeDasharray:
+              (2 * Math.PI * 5.5 * occupancy.percent) / 100 + ' ' + 2 * Math.PI * 5.5,
+            transform: 'rotate(-90 7 7)',
+          }),
+        ),
+        h('span', null, occupancy.percent + '%'),
+      );
+    }
+
     function Composer(props) {
       const t = props.t;
       const textareaRef = props.textareaRef;
@@ -4079,53 +4132,6 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'cd-right' },
-            props.contextOccupancy
-              ? h(
-                  'button',
-                  {
-                    type: 'button',
-                    className: 'cd-meter',
-                    'aria-haspopup': 'dialog',
-                    'aria-label': t('usage.context')
-                      .replace('{percent}', String(props.contextOccupancy.percent))
-                      .replace('{used}', formatTokenCount(props.contextOccupancy.used))
-                      .replace('{window}', formatTokenCount(props.contextOccupancy.window)),
-                    title: t('usage.context')
-                      .replace('{percent}', String(props.contextOccupancy.percent))
-                      .replace('{used}', formatTokenCount(props.contextOccupancy.used))
-                      .replace('{window}', formatTokenCount(props.contextOccupancy.window)),
-                    onClick: function () {
-                      props.onOpenUsage('context');
-                    },
-                  },
-                  h(
-                    'svg',
-                    { viewBox: '0 0 14 14', width: 14, height: 14, 'aria-hidden': 'true' },
-                    h('circle', {
-                      cx: 7,
-                      cy: 7,
-                      r: 5.5,
-                      fill: 'none',
-                      stroke: 'currentColor',
-                      strokeWidth: 2,
-                      opacity: 0.25,
-                    }),
-                    h('circle', {
-                      cx: 7,
-                      cy: 7,
-                      r: 5.5,
-                      fill: 'none',
-                      stroke: 'currentColor',
-                      strokeWidth: 2,
-                      strokeLinecap: 'round',
-                      strokeDasharray:
-                        (2 * Math.PI * 5.5 * props.contextOccupancy.percent) / 100 + ' ' + 2 * Math.PI * 5.5,
-                      transform: 'rotate(-90 7 7)',
-                    }),
-                  ),
-                  h('span', null, props.contextOccupancy.percent + '%'),
-                )
-              : null,
             h(
               'button',
               {
@@ -4435,6 +4441,31 @@ window.__ModuleLoader__.load({
           };
         },
         [contextWindow, activeUsage],
+      );
+
+      /** 会话累计：轮次 / 计费 token / 缓存命中；DSH 风格的状态行使用。 */
+      const threadStats = useMemo(
+        function () {
+          if (!activeThread) return null;
+          let rounds = 0;
+          let tokens = 0;
+          let input = 0;
+          let cacheRead = 0;
+          for (const message of activeThread.messages) {
+            if (message.role === 'user') rounds += 1;
+            const totals = usageTotals(message.usage);
+            if (totals === null) continue;
+            tokens += totals.input + totals.output;
+            input += totals.input;
+            cacheRead += totals.cacheRead;
+          }
+          return {
+            rounds: rounds,
+            tokens: tokens,
+            cacheHit: input === 0 ? null : Math.round((cacheRead / input) * 100),
+          };
+        },
+        [activeThread],
       );
 
       const closeFind = useCallback(function () {
@@ -5822,6 +5853,53 @@ window.__ModuleLoader__.load({
       const collapsed = !wide || !sidebarOpen;
       const sidebarVisible = wide ? sidebarOpen : drawerOpen;
       const hasMessages = !!activeThread && activeThread.messages.length > 0;
+      /** 输入框下方的 DSH 风格状态条：左侧轮次、中间累计 token 与缓存、右侧上下文占比。 */
+      const statsLeft = [];
+      const statsMiddle = [];
+      if (threadStats !== null && threadStats.rounds > 0) {
+        statsLeft.push(
+          h(
+            'span',
+            { key: 'rounds', className: 'cd-stats-item' },
+            t('stats.rounds').replace('{count}', String(threadStats.rounds)),
+          ),
+        );
+      }
+      if (threadStats !== null && threadStats.tokens > 0) {
+        statsMiddle.push(
+          h(
+            'span',
+            { key: 'tokens', className: 'cd-stats-item' },
+            t('stats.tokens').replace('{count}', formatTokenCount(threadStats.tokens)),
+          ),
+        );
+      }
+      if (threadStats !== null && threadStats.cacheHit !== null) {
+        if (statsMiddle.length > 0) {
+          statsMiddle.push(
+            h('span', { key: 'sep-cache', className: 'cd-stats-sep', 'aria-hidden': 'true' }, '·'),
+          );
+        }
+        statsMiddle.push(
+          h(
+            'span',
+            { key: 'cache', className: 'cd-stats-item' },
+            t('stats.cache').replace('{percent}', String(threadStats.cacheHit)),
+          ),
+        );
+      }
+      const statsMeter =
+        occupancy === null
+          ? null
+          : h(ContextMeter, {
+              key: 'context',
+              occupancy: occupancy,
+              t: t,
+              onOpen: function () {
+                setUsagePanel('context');
+              },
+            });
+      const statsEmpty = statsLeft.length === 0 && statsMiddle.length === 0 && statsMeter === null;
 
       const renderActions = function (message, extra) {
         const clock = formatClock(message.at);
@@ -6591,10 +6669,6 @@ window.__ModuleLoader__.load({
                   setModelMenu(true);
                   loadModels();
                 },
-                contextOccupancy: occupancy,
-                onOpenUsage: function (kind) {
-                  setUsagePanel(kind);
-                },
                 home: !hasMessages,
                 textareaRef: textareaRef,
                 attachments: attachments,
@@ -6605,7 +6679,21 @@ window.__ModuleLoader__.load({
                 transcribing: transcribing,
               }),
             ),
-            h('div', { className: 'cd-caveat' }, transcribing ? t('transcribing') : t('caveat')),
+            transcribing || !statsEmpty
+              ? h(
+                  'div',
+                  { className: 'cd-stats', role: 'status' },
+                  transcribing
+                    ? h('span', { className: 'cd-stats-item' }, t('transcribing'))
+                    : [
+                        h('span', { key: 'left', className: 'cd-stats-group' }, statsLeft),
+                        h('span', { key: 'middle', className: 'cd-stats-group' }, statsMiddle),
+                        statsMeter === null
+                          ? null
+                          : h('span', { key: 'right', className: 'cd-stats-group cd-stats-end' }, statsMeter),
+                      ],
+                )
+              : null,
           ),
         ),
         !wide && (drawerOpen || drawerClosing)
@@ -6909,7 +6997,12 @@ body[data-ds-dark-theme] .cd-send:disabled{opacity:.55}
 .cd-iconbtn-lg{width:38px;height:38px}
 .cd-mic-live{color:var(--dsw-alias-state-error-primary);animation:cd-pulse 1.1s ease-in-out infinite}
 @keyframes cd-pulse{50%{opacity:.35}}
-.cd-caveat{width:100%;padding:6px 0;color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:16px;text-align:center;user-select:none}
+.cd-stats{display:flex;align-items:center;justify-content:space-between;gap:12px;box-sizing:border-box;width:calc(var(--cd-maxw) - 64px);max-width:calc(100% - 32px);padding:6px 2px;color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:16px;font-variant-numeric:tabular-nums;user-select:none}
+.cd-stats-group{display:inline-flex;align-items:center;gap:6px;min-width:0;white-space:nowrap}
+.cd-stats-end{margin-left:auto}
+.cd-stats-item{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.cd-stats-sep{color:var(--dsw-alias-label-caption)}
+@media (max-width:767px){.cd-stats{justify-content:center;gap:8px;flex-wrap:wrap}.cd-stats-end{margin-left:0}}
 .cd-toast{position:absolute;left:50%;bottom:calc(100% - 24px);transform:translateX(-50%);z-index:30;max-width:min(320px,calc(100% - 32px));padding:8px 12px;border-radius:10px;background:var(--dsw-alias-label-primary);color:var(--dsw-alias-bg-base);font-size:13px;line-height:20px;text-align:center;box-shadow:0 6px 20px rgba(0,0,0,.18)}
 .cd-undo-toast{display:flex;align-items:center;gap:10px;white-space:nowrap}
 .cd-undo-btn{padding:0;border:none;background:transparent;color:inherit;font:inherit;font-weight:600;cursor:pointer;text-decoration:underline;text-underline-offset:2px}

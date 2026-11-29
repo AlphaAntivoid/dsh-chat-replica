@@ -3,6 +3,24 @@
 每个版本同时保留中文与 English 两小节；`scripts/release-notes.mjs` 会取出版本对应小节作为 GitHub Release 的正文。
 Every version keeps a Chinese and an English section together; `scripts/release-notes.mjs` turns that section into the GitHub Release body.
 
+## 1.26.0
+
+### 中文
+
+- 移除输入框下方的「内容由 AI 生成，请仔细甄别」，换成 DSH 风格的状态条：左侧 `N 轮`，中间 `X tok · 缓存命中 Y%`，右侧是上下文圆环
+- 上下文圆环从输入框内移到状态条里，输入框右侧只保留附件 / 麦克风 / 发送；点圆环仍然打开上下文面板
+- 状态条在没有消息、没有用量时自动隐藏，语音转写时显示「识别中…」；窄屏下三组内容居中换行
+- 测试：251 条断言（新增状态条：轮次、累计 token、缓存命中、圆环位置、旧提示消失）
+- README 全部预览图重新生成（设置页页脚已显示 v1.26.0）
+
+### English
+
+- Replaced the "Content is AI generated" disclaimer under the composer with a DSH-style stats line: `N rounds` on the left, `X tok · cache hit Y%` in the middle and the context ring on the right
+- The context ring moved out of the composer into the stats line; the composer's right side keeps only attach / mic / send, and clicking the ring still opens the context panel
+- The stats line hides itself when there are no messages or no usage, shows "Transcribing…" while recording, and wraps centered on narrow screens
+- Tests: 251 assertions (stats line: rounds, total tokens, cache hit, ring placement, old disclaimer gone)
+- Regenerated all README previews (the settings footer now reads v1.26.0)
+
 ## 1.25.1
 
 ### 中文
