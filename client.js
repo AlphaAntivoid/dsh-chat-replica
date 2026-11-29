@@ -13,7 +13,7 @@ window.__ModuleLoader__.load({
     const NS = 'deepseek-chat-ui';
     const API = '/chat-replica';
     /** 设置面板底部展示的版本；必须与 package.json 的 version 一致（元数据测试校验）。 */
-    const PLUGIN_VERSION = '1.26.1';
+    const PLUGIN_VERSION = '1.27.0';
     const REPO_URL = 'https://github.com/AlphaAntivoid/dsh-chat-replica';
     const STORE_THREADS = 'deepseek-chat-ui.threads.v1';
     const STORE_ACTIVE = 'deepseek-chat-ui.active.v1';
@@ -59,6 +59,22 @@ window.__ModuleLoader__.load({
       }
       const scaled = count / 1000000;
       return (scaled >= 100 ? String(Math.round(scaled)) : String(Math.round(scaled * 10) / 10)) + 'M';
+    }
+
+    /** 精确计数：490,519,546（DSH 二级面板用完整数字）。 */
+    function formatExact(value) {
+      const count = typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0;
+      return String(count).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    }
+
+    /** 时长：125 分 54 秒 / 54 秒。 */
+    function formatDuration(ms, t) {
+      const total = Math.max(0, Math.round(ms / 1000));
+      const minutes = Math.floor(total / 60);
+      const seconds = total % 60;
+      return minutes === 0
+        ? t('stats.seconds').replace('{seconds}', String(seconds))
+        : t('stats.minutes').replace('{minutes}', String(minutes)).replace('{seconds}', String(seconds));
     }
 
     /** 计费输入 = 未缓存输入 + 缓存读取 + 缓存写入（三者互不重叠）。 */
@@ -159,6 +175,18 @@ window.__ModuleLoader__.load({
       'stats.rounds': '{count} 轮',
       'stats.tokens': '{count} tok',
       'stats.cache': '缓存命中 {percent}%',
+      'stats.sessionTitle': '会话统计',
+      'stats.tokensTitle': 'Token 用量',
+      'stats.summary': '{rounds} 轮 · {messages} 条',
+      'stats.modelTime': '模型用时',
+      'stats.toolTime': '工具调用用时',
+      'stats.ttft': '首 token 平均（TTFT）',
+      'stats.tps': '输出速度（TPS）',
+      'stats.seconds': '{seconds} 秒',
+      'stats.minutes': '{minutes} 分 {seconds} 秒',
+      'stats.oneDecimal': '{value} 秒',
+      'stats.tpsValue': '{value} tok/s',
+      'stats.none': '—',
       'placeholder': '请输入消息',
       'toggle.thinking': '深度思考',
       'toggle.search': '智能搜索',
@@ -354,6 +382,18 @@ window.__ModuleLoader__.load({
       'stats.rounds': '{count} rounds',
       'stats.tokens': '{count} tok',
       'stats.cache': 'Cache hit {percent}%',
+      'stats.sessionTitle': 'Session stats',
+      'stats.tokensTitle': 'Token usage',
+      'stats.summary': '{rounds} rounds · {messages} messages',
+      'stats.modelTime': 'Model time',
+      'stats.toolTime': 'Tool time',
+      'stats.ttft': 'First token avg (TTFT)',
+      'stats.tps': 'Output speed (TPS)',
+      'stats.seconds': '{seconds}s',
+      'stats.minutes': '{minutes}m {seconds}s',
+      'stats.oneDecimal': '{value}s',
+      'stats.tpsValue': '{value} tok/s',
+      'stats.none': '—',
       'placeholder': 'Enter a message',
       'toggle.thinking': 'Deep thinking',
       'toggle.search': 'Smart search',
@@ -4443,7 +4483,7 @@ window.__ModuleLoader__.load({
         [contextWindow, activeUsage],
       );
 
-      /** 会话累计：轮次 / 计费 token / 缓存命中；DSH 风格的状态行使用。 */
+      /** 会话累计：轮次 / 计费 token / 缓存命中 / 计时；状态行与二级面板共用。 */
       const threadStats = useMemo(
         function () {
           if (!activeThread) return null;
@@ -4451,18 +4491,49 @@ window.__ModuleLoader__.load({
           let tokens = 0;
           let input = 0;
           let cacheRead = 0;
+          let uncached = 0;
+          let output = 0;
+          let modelMs = 0;
+          let genMs = 0;
+          let ttftSum = 0;
+          let ttftCount = 0;
+          let timedOutput = 0;
           for (const message of activeThread.messages) {
             if (message.role === 'user') rounds += 1;
             const totals = usageTotals(message.usage);
-            if (totals === null) continue;
-            tokens += totals.input + totals.output;
-            input += totals.input;
-            cacheRead += totals.cacheRead;
+            if (totals !== null) {
+              tokens += totals.input + totals.output;
+              input += totals.input;
+              cacheRead += totals.cacheRead;
+              uncached += totals.uncached;
+              output += totals.output;
+            }
+            const elapsed = Number(message.elapsed);
+            if (!Number.isFinite(elapsed) || elapsed <= 0) continue;
+            modelMs += elapsed;
+            if (totals !== null) timedOutput += totals.output;
+            const ttft = Number(message.ttft);
+            if (Number.isFinite(ttft) && ttft > 0 && ttft < elapsed) {
+              ttftSum += ttft;
+              ttftCount += 1;
+              genMs += elapsed - ttft;
+            } else {
+              genMs += elapsed;
+            }
           }
           return {
             rounds: rounds,
+            messages: activeThread.messages.length,
             tokens: tokens,
             cacheHit: input === 0 ? null : Math.round((cacheRead / input) * 100),
+            cachePercent: input === 0 ? null : Math.round((cacheRead / input) * 1000) / 10,
+            uncached: uncached,
+            cacheRead: cacheRead,
+            output: output,
+            modelMs: modelMs,
+            toolsMs: 0,
+            ttft: ttftCount === 0 ? null : Math.round(ttftSum / ttftCount),
+            tps: genMs > 0 ? Math.round(timedOutput / (genMs / 1000)) : null,
           };
         },
         [activeThread],
@@ -4979,6 +5050,8 @@ window.__ModuleLoader__.load({
           setPending(true);
           const controller = new AbortController();
           abortRef.current = controller;
+          const startedAt = Date.now();
+          let firstTokenAt = 0;
           const lastUser = history
             .slice()
             .reverse()
@@ -5033,6 +5106,12 @@ window.__ModuleLoader__.load({
                   frame = JSON.parse(line);
                 } catch (error) {
                   continue;
+                }
+                if (
+                  firstTokenAt === 0 &&
+                  (frame.type === 'text' || frame.type === 'reasoning' || frame.type === 'search')
+                ) {
+                  firstTokenAt = Date.now();
                 }
                 if (frame.type === 'text') {
                   text += frame.text;
@@ -5101,6 +5180,13 @@ window.__ModuleLoader__.load({
               });
             }
           } finally {
+            const elapsedMs = Date.now() - startedAt;
+            patchMessage(threadId, assistantId, function () {
+              return {
+                elapsed: elapsedMs,
+                ttft: firstTokenAt > 0 ? firstTokenAt - startedAt : 0,
+              };
+            });
             abortRef.current = null;
             setPending(false);
             if (autoReadRef.current && !controller.signal.aborted && finalText.trim() !== '' && speakRef.current !== null) {
@@ -5859,8 +5945,17 @@ window.__ModuleLoader__.load({
       if (threadStats !== null && threadStats.rounds > 0) {
         statsLeft.push(
           h(
-            'span',
-            { key: 'rounds', className: 'cd-stats-item' },
+            'button',
+            {
+              key: 'rounds',
+              type: 'button',
+              className: 'cd-stats-item cd-stats-btn',
+              title: t('stats.sessionTitle'),
+              'aria-haspopup': 'dialog',
+              onClick: function () {
+                setUsagePanel('session');
+              },
+            },
             t('stats.rounds').replace('{count}', String(threadStats.rounds)),
           ),
         );
@@ -5868,8 +5963,17 @@ window.__ModuleLoader__.load({
       if (threadStats !== null && threadStats.tokens > 0) {
         statsMiddle.push(
           h(
-            'span',
-            { key: 'tokens', className: 'cd-stats-item' },
+            'button',
+            {
+              key: 'tokens',
+              type: 'button',
+              className: 'cd-stats-item cd-stats-btn',
+              title: t('stats.tokensTitle'),
+              'aria-haspopup': 'dialog',
+              onClick: function () {
+                setUsagePanel('tokens');
+              },
+            },
             t('stats.tokens').replace('{count}', formatTokenCount(threadStats.tokens)),
           ),
         );
@@ -5882,8 +5986,17 @@ window.__ModuleLoader__.load({
         }
         statsMiddle.push(
           h(
-            'span',
-            { key: 'cache', className: 'cd-stats-item' },
+            'button',
+            {
+              key: 'cache',
+              type: 'button',
+              className: 'cd-stats-item cd-stats-btn',
+              title: t('stats.tokensTitle'),
+              'aria-haspopup': 'dialog',
+              onClick: function () {
+                setUsagePanel('tokens');
+              },
+            },
             t('stats.cache').replace('{percent}', String(threadStats.cacheHit)),
           ),
         );
@@ -6185,12 +6298,71 @@ window.__ModuleLoader__.load({
        */
       const renderUsagePanel = function () {
         if (usagePanel === null) return null;
-        const title = usagePanel === 'turn' ? t('usage.panelTurn') : t('usage.panelContext');
+        const kind = usagePanel;
+        const title =
+          kind === 'turn'
+            ? t('usage.panelTurn')
+            : kind === 'context'
+              ? t('usage.panelContext')
+              : kind === 'session'
+                ? t('stats.sessionTitle')
+                : t('stats.tokensTitle');
         const close = function () {
           setUsagePanel(null);
         };
         let body = null;
-        if (usagePanel === 'turn' && activeUsage !== null) {
+        let summary = null;
+        const renderRows = function (rows) {
+          return h(
+            'dl',
+            { className: 'cd-usage-rows' },
+            rows.map(function (row, index) {
+              return h(
+                'div',
+                { key: index, className: 'cd-usage-row' },
+                h('dt', null, row[0]),
+                h('dd', null, row[1]),
+              );
+            }),
+          );
+        };
+        if (kind === 'session' && threadStats !== null) {
+          summary = t('stats.summary')
+            .replace('{rounds}', String(threadStats.rounds))
+            .replace('{messages}', String(threadStats.messages));
+          body = renderRows([
+            [
+              t('stats.modelTime'),
+              threadStats.modelMs > 0 ? formatDuration(threadStats.modelMs, t) : t('stats.none'),
+            ],
+            [t('stats.toolTime'), formatDuration(threadStats.toolsMs, t)],
+            [
+              t('stats.ttft'),
+              threadStats.ttft === null
+                ? t('stats.none')
+                : t('stats.oneDecimal').replace('{value}', (threadStats.ttft / 1000).toFixed(1)),
+            ],
+            [
+              t('stats.tps'),
+              threadStats.tps === null
+                ? t('stats.none')
+                : t('stats.tpsValue').replace('{value}', String(threadStats.tps)),
+            ],
+          ]);
+        } else if (kind === 'tokens' && threadStats !== null) {
+          summary = formatExact(threadStats.tokens) + ' tok';
+          body = renderRows([
+            [
+              t('usage.cacheHit'),
+              threadStats.cachePercent === null
+                ? t('stats.none')
+                : threadStats.cachePercent.toFixed(1) + '%',
+            ],
+            [t('usage.uncached'), formatExact(threadStats.uncached)],
+            [t('usage.cacheRead'), formatExact(threadStats.cacheRead)],
+            [t('usage.output'), formatExact(threadStats.output)],
+          ]);
+        } else if (kind === 'turn' && activeUsage !== null) {
           const totals = activeUsage.totals;
           const rows = [
             [t('usage.uncached'), formatTokenCount(totals.uncached)],
@@ -6216,7 +6388,7 @@ window.__ModuleLoader__.load({
               );
             }),
           );
-        } else if (usagePanel === 'context' && occupancy !== null) {
+        } else if (kind === 'context' && occupancy !== null) {
           const breakdown = activeUsage === null ? null : activeUsage.context;
           const parts =
             breakdown === null
@@ -6293,11 +6465,19 @@ window.__ModuleLoader__.load({
           h('div', { className: 'cd-usage-mask', onClick: close }),
           h(
             'div',
-            { className: 'cd-usage-panel', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+            {
+              className:
+                'cd-usage-panel' +
+                (kind === 'session' || kind === 'tokens' ? ' cd-usage-panel-stats' : ''),
+              role: 'dialog',
+              'aria-modal': 'true',
+              'aria-label': title,
+            },
             h(
               'div',
               { className: 'cd-usage-head' },
               h('span', { className: 'cd-usage-title' }, title),
+              summary === null ? null : h('span', { className: 'cd-usage-summary' }, summary),
               h(
                 'button',
                 {
@@ -7002,6 +7182,13 @@ body[data-ds-dark-theme] .cd-send:disabled{opacity:.55}
 .cd-stats-end{margin-left:auto}
 .cd-stats-item{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
 .cd-stats-sep{color:var(--dsw-alias-label-caption)}
+.cd-usage-panel-stats{width:360px;padding:14px 16px}
+.cd-usage-panel-stats .cd-usage-head{padding-bottom:10px;margin-bottom:10px;border-bottom:1px solid var(--dsw-alias-border-l2)}
+.cd-usage-panel-stats .cd-usage-title{font-size:15px;font-weight:600}
+.cd-usage-panel-stats .cd-usage-row{padding:3px 0;font-size:13px;line-height:20px}
+.cd-usage-summary{margin-left:auto;font-size:13px;font-weight:600;line-height:18px;color:var(--dsw-alias-label-primary);font-variant-numeric:tabular-nums}
+.cd-stats-btn{padding:0;border:0;background:none;color:inherit;font:inherit;cursor:pointer;border-radius:6px}
+.cd-stats-btn:hover{color:var(--dsw-alias-label-primary)}
 @media (max-width:767px){.cd-stats{justify-content:center;gap:8px;flex-wrap:wrap}.cd-stats-end{margin-left:0}}
 .cd-toast{position:absolute;left:50%;bottom:calc(100% - 24px);transform:translateX(-50%);z-index:30;max-width:min(320px,calc(100% - 32px));padding:8px 12px;border-radius:10px;background:var(--dsw-alias-label-primary);color:var(--dsw-alias-bg-base);font-size:13px;line-height:20px;text-align:center;box-shadow:0 6px 20px rgba(0,0,0,.18)}
 .cd-undo-toast{display:flex;align-items:center;gap:10px;white-space:nowrap}

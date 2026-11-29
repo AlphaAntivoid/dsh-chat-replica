@@ -2171,6 +2171,71 @@ async function main() {
     console.log('PASS 47: the footer shows usage instead of the AI disclaimer');
   }
 
+  /* --- 48. the stats row opens DSH-style detail panels --------------------- */
+  {
+    const session = mount({
+      'deepseek-chat-ui.threads.v1': JSON.stringify([
+        {
+          id: 't-panels',
+          title: '二级面板',
+          updatedAt: 1700000000000,
+          messages: [
+            { id: 'p1', role: 'user', text: '你好', at: 1700000000000 },
+            {
+              id: 'p2',
+              role: 'assistant',
+              text: '你好呀',
+              at: 1700000000001,
+              elapsed: 3000,
+              ttft: 800,
+              usage: { inputTokens: 1000, cacheReadTokens: 400, outputTokens: 200, totalTokens: 1600 },
+            },
+            { id: 'p3', role: 'user', text: '再来', at: 1700000000002 },
+            {
+              id: 'p4',
+              role: 'assistant',
+              text: '好的',
+              at: 1700000000003,
+              elapsed: 2000,
+              ttft: 500,
+              usage: { inputTokens: 500, cacheReadTokens: 600, outputTokens: 100, totalTokens: 1200 },
+            },
+          ],
+        },
+      ]),
+    });
+    let tree = renderPanel(session);
+    click(byClass(tree, 'cd-item')[0]);
+    tree = rerender();
+    const buttons = byClass(tree, 'cd-stats-btn');
+    assert(buttons.length >= 2, 'the stats row has clickable items');
+    click(buttons[0]);
+    tree = rerender();
+    let panel = byClass(tree, 'cd-usage-panel')[0];
+    assert(panel && panel.props['aria-label'] === '会话统计', 'the rounds item opens 会话统计');
+    let text = textOf(panel);
+    assert(text.indexOf('2 轮 · 4 条') >= 0, 'the panel summarizes rounds and messages: ' + text);
+    assert(text.indexOf('模型用时') >= 0 && text.indexOf('5 秒') >= 0, 'the panel shows model time');
+    assert(text.indexOf('首 token 平均') >= 0 && text.indexOf('0.7 秒') >= 0, 'the panel shows the average TTFT');
+    assert(text.indexOf('输出速度') >= 0 && text.indexOf('81 tok/s') >= 0, 'the panel shows the output TPS');
+    session.emitWindow('keydown', { key: 'Escape' });
+    tree = rerender();
+    assert(byClass(tree, 'cd-usage-panel').length === 0, 'Escape closes the session panel');
+
+    click(byClass(tree, 'cd-stats-btn')[1]);
+    tree = rerender();
+    panel = byClass(tree, 'cd-usage-panel')[0];
+    assert(panel && panel.props['aria-label'] === 'Token 用量', 'the token item opens Token 用量');
+    text = textOf(panel);
+    assert(text.indexOf('2,800 tok') >= 0, 'the panel shows the exact total: ' + text);
+    assert(text.indexOf('40.0%') >= 0, 'the panel shows a one-decimal cache share');
+    assert(text.indexOf('1,500') >= 0 && text.indexOf('1,000') >= 0 && text.indexOf('300') >= 0, 'the panel lists exact splits');
+    session.emitWindow('keydown', { key: 'Escape' });
+    tree = rerender();
+    assert(byClass(tree, 'cd-usage-panel').length === 0, 'Escape closes the token panel');
+    console.log('PASS 48: the stats row opens DSH-style detail panels');
+  }
+
   console.log('\nALL CHECKS PASSED (' + checks + ' assertions)');
 }
 

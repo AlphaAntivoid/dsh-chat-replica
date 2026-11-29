@@ -39,6 +39,12 @@ Usage mirrors DSH: every answer ends with this turn's `↑ billed input · ↓ o
 reasoning tokens), and the stats line under the composer shows context occupancy (hover for
 `~used / window`). Click the usage line or the ring to open the breakdown.
 
+Clicking "N rounds" or "X tok" in that stats line opens DSH-style secondary panels: session stats (model time / tool time / average TTFT / output TPS) and token usage (exact total, cache hit, uncached input, cache read, output).
+
+![Session stats](media/screenshots/stats-session-dark.png)
+
+![Token usage](media/screenshots/stats-tokens-dark.png)
+
 ![Usage and context](media/screenshots/usage-dark.png)
 
 The context panel splits the prompt by origin: system prompt / conversation / tool calls (this plugin has no

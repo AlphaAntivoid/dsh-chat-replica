@@ -37,6 +37,12 @@
 用法用量与 DSH 一致：每条回答下方显示本轮 `↑ 计费输入 · ↓ 输出`（悬停看缓存命中与推理 token），
 输入框下方的状态条显示会话累计和上下文圆环（悬停看 `约已用 / 窗口`）。点用量行或圆环可展开明细。
 
+点状态条上的「N 轮」或「X tok」会打开 DSH 风格的二级面板：会话统计（模型用时 / 工具调用用时 / 平均 TTFT / 输出 TPS）和 Token 用量（精确总数、缓存命中、未缓存输入、缓存读取、输出）。
+
+![会话统计](media/screenshots/stats-session-dark.png)
+
+![Token 用量](media/screenshots/stats-tokens-dark.png)
+
 ![用量与上下文](media/screenshots/usage-dark.png)
 
 上下文面板按来源分段：系统提示 / 对话内容 / 工具调用（本插件没有工具，固定 0），由 Host 的

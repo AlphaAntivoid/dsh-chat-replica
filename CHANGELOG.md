@@ -3,6 +3,28 @@
 每个版本同时保留中文与 English 两小节；`scripts/release-notes.mjs` 会取出版本对应小节作为 GitHub Release 的正文。
 Every version keeps a Chinese and an English section together; `scripts/release-notes.mjs` turns that section into the GitHub Release body.
 
+## 1.27.0
+
+### 中文
+
+- 状态条上的「N 轮」「X tok」「缓存命中」现在是可点击的，打开 DSH 风格二级面板
+- **会话统计**：`N 轮 · M 条`，模型用时、工具调用用时（本插件无工具，固定 0）、首 token 平均（TTFT）、输出速度（TPS）
+- **Token 用量**：精确总数（千分位），缓存命中（一位小数）、未缓存输入、缓存读取、输出
+- 开始记录每轮「总耗时」与「首 token 延迟」：`elapsed` / `ttft` 写进消息，TTFT 取平均、TPS 用输出 token ÷ 生成耗时；老会话或导入会话没有这些字段时显示 `—`
+- 面板与 DSH 二级面板对齐：标题 + 右侧汇总、分隔线、左标签右数值的紧凑行
+- 测试：263 条断言（两个面板的数值、开关与 Esc 关闭）
+- README 新增两张二级面板截图
+
+### English
+
+- The "N rounds", "X tok" and cache-hit items in the stats line are now clickable and open DSH-style secondary panels
+- **Session stats**: `N rounds · M messages`, model time, tool time (always 0 — this plugin has no tools), average first-token latency (TTFT) and output speed (TPS)
+- **Token usage**: exact total with thousands separators, cache-hit share (one decimal), uncached input, cache read and output
+- Each turn now records its total duration and first-token latency (`elapsed` / `ttft` on the message); TTFT is averaged and TPS divides output tokens by generation time; older or imported conversations show `—`
+- The panels mirror DSH's: title plus a summary on the right, a divider, and compact label/value rows
+- Tests: 263 assertions (both panels' values, opening and Esc to close)
+- Added two secondary-panel screenshots to the README
+
 ## 1.26.1
 
 ### 中文
