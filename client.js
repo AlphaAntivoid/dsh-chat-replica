@@ -13,7 +13,7 @@ window.__ModuleLoader__.load({
     const NS = 'deepseek-chat-ui';
     const API = '/chat-replica';
     /** 设置面板底部展示的版本；必须与 package.json 的 version 一致（元数据测试校验）。 */
-    const PLUGIN_VERSION = '1.26.0';
+    const PLUGIN_VERSION = '1.26.1';
     const REPO_URL = 'https://github.com/AlphaAntivoid/dsh-chat-replica';
     const STORE_THREADS = 'deepseek-chat-ui.threads.v1';
     const STORE_ACTIVE = 'deepseek-chat-ui.active.v1';
@@ -4090,6 +4090,19 @@ window.__ModuleLoader__.load({
               'button',
               {
                 type: 'button',
+                className: 'cd-iconbtn',
+                title: t('action.attach'),
+                'aria-label': t('action.attach'),
+                onClick: function () {
+                  if (fileRef.current) fileRef.current.click();
+                },
+              },
+              h(Icon, { name: 'plus', size: 18 }),
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
                 className: 'cd-toggle' + (props.thinking ? ' cd-toggle-on' : ''),
                 title: t('toggle.thinking'),
                 'aria-label': t('toggle.thinking'),
@@ -4114,6 +4127,10 @@ window.__ModuleLoader__.load({
               },
               h(Icon, { name: 'globe', size: 16 }),
             ),
+          ),
+          h(
+            'div',
+            { className: 'cd-right' },
             h(
               'button',
               {
@@ -4127,23 +4144,6 @@ window.__ModuleLoader__.load({
               },
               h('span', { className: 'cd-model-chip-name' }, props.modelLabel),
               h(Icon, { name: 'chevronDown', size: 14 }),
-            ),
-          ),
-          h(
-            'div',
-            { className: 'cd-right' },
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'cd-iconbtn',
-                title: t('action.attach'),
-                'aria-label': t('action.attach'),
-                onClick: function () {
-                  if (fileRef.current) fileRef.current.click();
-                },
-              },
-              h(Icon, { name: 'paperclip', size: 18 }),
             ),
             h('input', {
               ref: fileRef,

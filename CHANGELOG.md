@@ -3,6 +3,20 @@
 每个版本同时保留中文与 English 两小节；`scripts/release-notes.mjs` 会取出版本对应小节作为 GitHub Release 的正文。
 Every version keeps a Chinese and an English section together; `scripts/release-notes.mjs` turns that section into the GitHub Release body.
 
+## 1.26.1
+
+### 中文
+
+- 输入框控制条按 DSH 排布：左侧是「＋」上传按钮，随后是思考 / 联网开关；右侧依次是模型选择、麦克风、发送
+- 附件图标由回形针换成 DSH 风格的「＋」，上传功能不变
+- README 预览图重新生成（设置页页脚显示 v1.26.1）
+
+### English
+
+- Re-arranged the composer controls to match DSH: the "+" attach button on the left followed by the thinking / search toggles, and the model chip, microphone and send button on the right
+- The attach icon is a DSH-style "+" instead of a paperclip; uploads behave the same
+- Regenerated the README previews (the settings footer reads v1.26.1)
+
 ## 1.26.0
 
 ### 中文

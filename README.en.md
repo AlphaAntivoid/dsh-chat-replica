@@ -78,6 +78,7 @@ Light theme:
 - Model picker: the composer shows the current model; switch per provider or fall back to the default. The choice is stored locally and sent with each request; an unknown model falls back to the default
 - The settings footer can check for updates: it queries the latest GitHub release only when clicked and shows up-to-date / a new version (click again to open it) / a failed check
 - Usage matches DSH: every answer ends with this turn's `↑ billed input · ↓ output`, and a DSH-style stats line under the composer (rounds · total tokens · cache hit · context ring) replaces the old AI disclaimer
+- The composer controls follow DSH too: a "+" attach button and the thinking / search toggles on the left, the model chip, microphone and send button on the right
 - Clicking the usage line opens this turn's breakdown (uncached input / cached input / cache write / output with reasoning / cache hit / total); clicking the ring opens the context panel (percentage, bar, `~used / window`, remaining tokens, split by origin)
 - Exports carry usage: JSON keeps each turn's `usage` (and restores it on import), and Markdown appends `_用量：↑ … · ↓ … · 缓存命中 …%_` after every answer
 - Message bubbles, welcome screen, composer, Markdown (headings / lists / inline code / code blocks) and a collapsible "Thought" block
