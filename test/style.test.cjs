@@ -171,6 +171,17 @@ if (!jumpOn || !/opacity:1/.test(jumpOn.body)) {
   failures.push('the visible .cd-jump-on state needs opacity:1');
 }
 
+/* 6. Long model labels yield space to the controls on narrow screens. */
+const toggles = RULES.find((rule) => rule.selector === '.cd-toggles');
+const right = RULES.find((rule) => rule.selector === '.cd-right');
+if (!toggles?.body.includes('flex:0 0 auto') || !right?.body.includes('min-width:0') || right.body.includes('flex-shrink:0')) {
+  failures.push('the composer controls need a fixed left group and a shrinkable model picker');
+}
+const files = RULES.find((rule) => rule.selector === '.cd-files');
+if (!files?.body.includes('max-height:') || !files.body.includes('overflow-y:auto')) {
+  failures.push('many attachment chips need a height limit and a scrollable list');
+}
+
 if (failures.length > 0) {
   console.error('FAIL: stylesheet checks');
   for (const failure of failures) console.error('  - ' + failure);

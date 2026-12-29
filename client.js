@@ -13,11 +13,12 @@ window.__ModuleLoader__.load({
     const NS = 'deepseek-chat-ui';
     const API = '/chat-replica';
     /** 设置面板底部展示的版本；必须与 package.json 的 version 一致（元数据测试校验）。 */
-    const PLUGIN_VERSION = '1.27.0';
+    const PLUGIN_VERSION = '1.27.1';
     const REPO_URL = 'https://github.com/AlphaAntivoid/dsh-chat-replica';
     const STORE_THREADS = 'deepseek-chat-ui.threads.v1';
     const STORE_ACTIVE = 'deepseek-chat-ui.active.v1';
     const STORE_DRAFTS = 'deepseek-chat-ui.drafts.v1';
+    const STORE_DRAFT_FILES = 'deepseek-chat-ui.draft-files.v1';
     /** 新建对话视图在草稿表里的键；真实会话用各自的 id。 */
     const DRAFT_NEW = '__new__';
     const STORE_PREFS = 'deepseek-chat-ui.prefs.v1';
@@ -166,6 +167,8 @@ window.__ModuleLoader__.load({
       'fork.suffix': '分叉',
       'toast.forked': '已分叉到新对话',
       'action.regenerate': '重新生成',
+      'action.regenerateFork': '在新对话中重新生成',
+      'action.retryFork': '在新对话中重试',
       'action.attach': '上传图片或文件',
       'action.jumpBottom': '回到底部',
       'action.voice': '语音输入',
@@ -177,7 +180,7 @@ window.__ModuleLoader__.load({
       'stats.cache': '缓存命中 {percent}%',
       'stats.sessionTitle': '会话统计',
       'stats.tokensTitle': 'Token 用量',
-      'stats.summary': '{rounds} 轮 · {messages} 条',
+      'stats.messages': '{count} 条',
       'stats.modelTime': '模型用时',
       'stats.toolTime': '工具调用用时',
       'stats.ttft': '首 token 平均（TTFT）',
@@ -252,6 +255,7 @@ window.__ModuleLoader__.load({
       'toast.importedSkipped': '已导入 {count} 个对话，跳过 {skipped} 个重复',
       'toast.importedNone': '没有新对话，{count} 个都是重复的',
       'toast.importFailed': '导入失败：不是有效的导出文件',
+      'import.storage': '导入失败：本地存储空间不足或不可写，原有对话未变更',
       'import.badZip': '导入失败：无法识别这个 ZIP 文件',
       'import.unsupported': '导入失败：ZIP 使用了不支持的压缩方式',
       'import.noUnzip': '导入失败：当前环境不支持解压',
@@ -280,7 +284,17 @@ window.__ModuleLoader__.load({
       'toast.fileUnsupported': '只支持文本类文件（代码、txt、md、csv 等）',
       'toast.imageUnsupported': '图片读取失败',
       'toast.fileLimit': '最多附带 50 个文件',
+      'toast.truncated': '发给模型的附件内容已截断，本地文件保持完整',
+      'error.chatTooLarge': '对话正文超过 4 MiB，请缩短消息或开启新对话',
+      'error.noModel': '请先选择可用模型，或在 DSH 中设置默认模型',
+      'error.noService': 'DSH 的模型服务不可用，请检查配置后重试',
+      'file.reading': '正在读取 {name}…',
+      'file.missing': '已失效 · {name}',
+      'file.reattach': '请移除已失效的附件，重新选择文件后再发送。',
+      'file.remove': '移除附件 {name}',
       'toast.network': '服务未响应，请稍后重试',
+      'error.incomplete': '回答中断，请重试',
+      'error.empty': '模型没有返回回答，请重试',
       'transcribing': '识别中…',
       'search.running': '正在搜索网页…',
       'search.failed': '联网搜索暂不可用',
@@ -373,6 +387,8 @@ window.__ModuleLoader__.load({
       'fork.suffix': 'fork',
       'toast.forked': 'Forked into a new conversation',
       'action.regenerate': 'Regenerate',
+      'action.regenerateFork': 'Regenerate in a new conversation',
+      'action.retryFork': 'Retry in a new conversation',
       'action.attach': 'Attach image or file',
       'action.jumpBottom': 'Jump to bottom',
       'action.voice': 'Voice input',
@@ -380,11 +396,13 @@ window.__ModuleLoader__.load({
       'action.retry': 'Retry',
       'greeting': 'What can I help you with today?',
       'stats.rounds': '{count} rounds',
+      'stats.rounds.one': '{count} round',
       'stats.tokens': '{count} tok',
       'stats.cache': 'Cache hit {percent}%',
       'stats.sessionTitle': 'Session stats',
       'stats.tokensTitle': 'Token usage',
-      'stats.summary': '{rounds} rounds · {messages} messages',
+      'stats.messages': '{count} messages',
+      'stats.messages.one': '{count} message',
       'stats.modelTime': 'Model time',
       'stats.toolTime': 'Tool time',
       'stats.ttft': 'First token avg (TTFT)',
@@ -459,6 +477,7 @@ window.__ModuleLoader__.load({
       'toast.importedSkipped': 'Imported {count} conversations, skipped {skipped} duplicates',
       'toast.importedNone': 'No new conversations — {count} duplicates skipped',
       'toast.importFailed': 'Import failed: not a valid export file',
+      'import.storage': 'Import failed because local storage is full or unavailable. Existing chats are unchanged.',
       'import.badZip': 'Import failed: this ZIP file could not be read',
       'import.unsupported': 'Import failed: unsupported compression in the ZIP',
       'import.noUnzip': 'Import failed: this environment cannot unzip files',
@@ -488,10 +507,21 @@ window.__ModuleLoader__.load({
       'toast.imageUnsupported': 'Could not read this image',
       'toast.fileLimit': 'At most 50 attachments',
       'toast.network': 'The service did not respond — try again',
+      'file.reading': 'Reading {name}…',
+      'file.missing': 'Missing · {name}',
+      'file.reattach': 'Remove missing attachments and select the files again before sending.',
+      'toast.truncated': 'Only part of the attachments was sent to the model. Local files are unchanged.',
+      'error.chatTooLarge': 'Conversation text exceeds 4 MiB. Shorten the message or start a new chat.',
+      'error.noModel': 'Select an available model or set a default model in DSH.',
+      'error.noService': 'The DSH model service is unavailable. Check its settings and try again.',
+      'file.remove': 'Remove attachment {name}',
+      'error.incomplete': 'The response was interrupted. Please retry.',
+      'error.empty': 'The model returned no answer. Please retry.',
       'transcribing': 'Transcribing…',
       'search.running': 'Searching the web…',
       'search.failed': 'Web search is unavailable',
       'search.count': 'Read {count} web pages',
+      'search.count.one': 'Read {count} web page',
       'search.placeholder': 'Search conversations',
       'search.clear': 'Clear',
       'search.empty': 'No matching conversations',
@@ -862,6 +892,8 @@ window.__ModuleLoader__.load({
     const TEXT_FILE_LIMIT = 32 * 1024 * 1024;
     /** How much of one attachment is actually sent to the model. */
     const REQUEST_TEXT_LIMIT = 200 * 1024;
+    /** Match MAX_CHAT_BODY on the Host, including JSON escaping and history. */
+    const REQUEST_BODY_LIMIT = 4 * 1024 * 1024;
     /** Very large images are stored as-is instead of being decoded for resizing. */
     const IMAGE_SKIP_RESIZE_BYTES = 8 * 1024 * 1024;
     /** In-memory fallback when IndexedDB is unavailable (tests, private modes). */
@@ -969,6 +1001,24 @@ window.__ModuleLoader__.load({
         return typeof value === 'string' ? value : null;
       } catch (error) {
         return null;
+      }
+    }
+
+    /** Check restored references without reading up to 50 large blobs into memory. */
+    async function hasDraftFile(file) {
+      const image = file.kind === 'image';
+      const key = image ? file.imageId : file.fileId;
+      if ((image ? memoryImages : memoryFiles).has(key)) return true;
+      try {
+        const db = await imageDb();
+        const store = image ? IMAGE_STORE : FILE_STORE;
+        return await new Promise(function (resolve, reject) {
+          const request = db.transaction(store, 'readonly').objectStore(store).count(key);
+          request.onsuccess = () => resolve(request.result > 0);
+          request.onerror = () => reject(request.error);
+        });
+      } catch (error) {
+        return false;
       }
     }
 
@@ -1322,6 +1372,49 @@ window.__ModuleLoader__.load({
       return out;
     }
 
+    /** Keep only references. An interrupted read has a name but no stored body. */
+    function saveDraftFiles(files) {
+      if (!files.length) {
+        window.localStorage.removeItem(STORE_DRAFT_FILES);
+        return;
+      }
+      const refs = files.map(({ id, draftKey, name, imageId, fileId, size }) =>
+        ({ id, draftKey, name, imageId, fileId, size }));
+      window.localStorage.setItem(STORE_DRAFT_FILES, JSON.stringify(refs));
+    }
+
+    function loadDraftFiles(threads) {
+      const refs = [];
+      try {
+        const raw = window.localStorage.getItem(STORE_DRAFT_FILES);
+        if (!raw) return refs;
+        const rows = JSON.parse(raw);
+        if (!Array.isArray(rows)) return refs;
+        const counts = new Map(threads.map((thread) => [thread.id, 0]));
+        counts.set(DRAFT_NEW, 0);
+        const seen = new Set();
+        for (const row of rows) {
+          if (!row || typeof row !== 'object') continue;
+          const { id, draftKey, name, imageId, fileId, size } = row;
+          if (typeof id !== 'string' || !id || seen.has(id) || typeof name !== 'string' || !name) continue;
+          if (!counts.has(draftKey) || counts.get(draftKey) >= ATTACHMENT_LIMIT) continue;
+          counts.set(draftKey, counts.get(draftKey) + 1);
+          seen.add(id);
+          const ref = { id, draftKey, name };
+          if (typeof imageId === 'string' && imageId) {
+            refs.push({ ...ref, kind: 'image', imageId, checking: true });
+          } else if (typeof fileId === 'string' && fileId) {
+            refs.push({ ...ref, fileId, text: '', size: Number.isSafeInteger(size) && size >= 0 ? size : 0, checking: true });
+          } else {
+            refs.push({ ...ref, missing: true });
+          }
+        }
+      } catch (error) {
+        // A malformed attachment list must not prevent loading text drafts.
+      }
+      return refs;
+    }
+
     /** 只保留 usage 的数值字段；非法数据直接丢弃。 */
     function pickUsage(value) {
       if (value === null || typeof value !== 'object') return null;
@@ -1333,6 +1426,30 @@ window.__ModuleLoader__.load({
         },
       );
       return out.inputTokens === undefined && out.outputTokens === undefined ? null : out;
+    }
+
+    /** Keep the JSON allow-list in sync with the Host sanitizer. */
+    function backupDetails(message) {
+      const details = {};
+      const usage = pickUsage(message.usage);
+      if (usage) details.usage = usage;
+      if (message.role !== 'assistant') return details;
+      if (typeof message.reasoning === 'string' && message.reasoning) details.reasoning = message.reasoning;
+      if (message.stopped === true) details.stopped = true;
+      if (Number.isSafeInteger(message.elapsed) && message.elapsed >= 0) {
+        details.elapsed = message.elapsed;
+        if (Number.isSafeInteger(message.ttft) && message.ttft >= 0 && message.ttft <= message.elapsed) {
+          details.ttft = message.ttft;
+        }
+      }
+      if (Number.isSafeInteger(message.contextWindow) && message.contextWindow > 0) {
+        details.contextWindow = message.contextWindow;
+      }
+      const context = message.context;
+      if (context && ['system', 'messages', 'tools'].every((key) => Number.isSafeInteger(context[key]) && context[key] >= 0)) {
+        details.context = { system: context.system, messages: context.messages, tools: context.tools };
+      }
+      return details;
     }
 
     /** Accept our own export shape (or a bare array) and rebuild safe threads. */
@@ -1359,7 +1476,7 @@ window.__ModuleLoader__.load({
             role: message.role,
             text: message.text,
             ...(typeof message.at === 'number' ? { at: message.at } : {}),
-            ...(pickUsage(message.usage) === null ? {} : { usage: pickUsage(message.usage) }),
+            ...backupDetails(message),
             ...(files.length > 0 ? { files: files } : {}),
           });
         }
@@ -1927,13 +2044,13 @@ window.__ModuleLoader__.load({
       return threads;
     }
 
-    /** 导入去重用的指纹：标题 + 更新时间 + 消息数 + 首条消息开头。 */
+    /** Local IDs change on import. Compare every turn, including the attachment names. */
     function threadFingerprint(thread) {
-      const first =
-        thread.messages.length > 0 && typeof thread.messages[0].text === 'string'
-          ? thread.messages[0].text.slice(0, 48)
-          : '';
-      return [thread.title, thread.updatedAt, thread.messages.length, first].join('\u0001');
+      return JSON.stringify([thread.title, thread.updatedAt, thread.messages.map((message) => [
+        message.role, message.text, message.reasoning || '',
+        (message.files || []).map((file) => [file.name, file.size ?? file.text?.length ?? 0]),
+        (message.images || []).map((image) => image.name),
+      ])]);
     }
 
     async function exportThread(thread) {
@@ -1956,7 +2073,7 @@ window.__ModuleLoader__.load({
           role: message.role,
           text: message.text,
           ...(typeof message.at === 'number' ? { at: message.at } : {}),
-          ...(pickUsage(message.usage) === null ? {} : { usage: pickUsage(message.usage) }),
+          ...backupDetails(message),
           ...(files.length > 0 ? { files: files } : {}),
         });
       }
@@ -2160,55 +2277,52 @@ window.__ModuleLoader__.load({
       return buffer;
     }
 
-    async function beginRecording() {
+    /** Always release the microphone, including permission and setup races. */
+    async function releaseRecording(recorder) {
+      recorder.stream.getTracks().forEach((track) => track.stop());
+      try {
+        if (recorder.context) await recorder.context.close();
+      } catch (error) {
+        /* Closing an already closed context is fine. */
+      }
+    }
+
+    async function beginRecording(signal) {
       const media = navigator.mediaDevices;
-      if (!media || typeof media.getUserMedia !== 'function') throw new Error('microphone-unavailable');
+      const Ctor = window.AudioContext || window.webkitAudioContext;
+      if (!Ctor || !media || typeof media.getUserMedia !== 'function') throw new Error('microphone-unavailable');
       const stream = await media.getUserMedia({
         audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
       });
-      const Ctor = window.AudioContext || window.webkitAudioContext;
-      if (!Ctor) throw new Error('audio-context-unavailable');
       let context;
       try {
-        context = new Ctor({ sampleRate: 16000 });
+        if (signal.aborted) throw new Error('cancelled');
+        try {
+          context = new Ctor({ sampleRate: 16000 });
+        } catch (error) {
+          context = new Ctor();
+        }
+        const source = context.createMediaStreamSource(stream);
+        const processor = context.createScriptProcessor(2048, 1, 1);
+        const chunks = [];
+        processor.onaudioprocess = function (event) {
+          chunks.push(new Float32Array(event.inputBuffer.getChannelData(0)));
+        };
+        const sink = context.createGain();
+        sink.gain.value = 0;
+        source.connect(processor);
+        processor.connect(sink);
+        sink.connect(context.destination);
+        return { context, stream, chunks, sampleRate: context.sampleRate, startedAt: Date.now() };
       } catch (error) {
-        context = new Ctor();
+        await releaseRecording({ stream, context });
+        throw error;
       }
-      const source = context.createMediaStreamSource(stream);
-      const processor = context.createScriptProcessor(2048, 1, 1);
-      const chunks = [];
-      processor.onaudioprocess = function (event) {
-        chunks.push(new Float32Array(event.inputBuffer.getChannelData(0)));
-      };
-      const sink = context.createGain();
-      sink.gain.value = 0;
-      source.connect(processor);
-      processor.connect(sink);
-      sink.connect(context.destination);
-      return {
-        context: context,
-        stream: stream,
-        source: source,
-        processor: processor,
-        sink: sink,
-        chunks: chunks,
-        sampleRate: context.sampleRate,
-        startedAt: Date.now(),
-      };
     }
 
     async function endRecording(recorder) {
       const seconds = (Date.now() - recorder.startedAt) / 1000;
-      try {
-        recorder.processor.disconnect();
-        recorder.source.disconnect();
-        recorder.sink.disconnect();
-      } catch (error) {
-        /* already torn down */
-      }
-      recorder.stream.getTracks().forEach(function (track) {
-        track.stop();
-      });
+      await releaseRecording(recorder);
       const total = recorder.chunks.reduce(function (sum, chunk) {
         return sum + chunk.length;
       }, 0);
@@ -2218,11 +2332,6 @@ window.__ModuleLoader__.load({
         merged.set(chunk, offset);
         offset += chunk.length;
       });
-      try {
-        await recorder.context.close();
-      } catch (error) {
-        /* closing an already closed context is fine */
-      }
       const samples = recorder.sampleRate === 16000 ? merged : resample(merged, recorder.sampleRate, 16000);
       return { blob: new Blob([encodeWav(samples, 16000)], { type: 'audio/wav' }), seconds: seconds };
     }
@@ -2324,10 +2433,6 @@ window.__ModuleLoader__.load({
 
     /**
      * 设置面板：通用设置（主题 / 语言）与数据管理（导入 / 导出 / 删除）。
-     * 导出位置用内嵌的文件浏览视图选择，避免依赖系统文件选择器。
-     */
-    /**
-     * 设置面板：通用设置（主题 / 语言）与数据管理（导入 / 导出 / 删除）。
      * 布局参照 DeepSeek 设置：顶部分类 tab、主题卡片、右侧动作按钮；
      * 导出位置用内嵌的文件浏览视图选择。
      */
@@ -2336,6 +2441,13 @@ window.__ModuleLoader__.load({
       const themeService = props.themeService;
       const localeService = props.localeService;
       const [tab, setTab] = useState('general');
+      const [panelId] = useState(() => newId('chat-settings-'));
+      const generalTabRef = useRef(null);
+      const dataTabRef = useRef(null);
+      const listRef = useRef(null);
+      const changeDirRef = useRef(null);
+      const deleteAllRef = useRef(null);
+      const closeRef = useRef(null);
       const [drag, setDrag] = useState(null);
       const dragRef = useRef(null);
       const tabIndex = tab === 'data' ? 1 : 0;
@@ -2383,10 +2495,34 @@ window.__ModuleLoader__.load({
         [],
       );
 
+      useEffect(function () {
+        const trigger = document.activeElement;
+        generalTabRef.current?.focus({ preventScroll: true });
+        return () => trigger?.focus?.({ preventScroll: true });
+      }, []);
+
+      useEffect(function () {
+        if (!menu) return;
+        const trigger = menu.kind === 'voice' ? voiceRef.current : languageRef.current;
+        listRef.current?.querySelector?.('[aria-selected="true"]')?.focus({ preventScroll: true });
+        return () => trigger?.focus({ preventScroll: true });
+      }, [menu]);
+
+      const previousView = useRef(view);
+      const wasConfirming = useRef(false);
+      useEffect(function () {
+        if (wasConfirming.current && !confirming) deleteAllRef.current?.focus();
+        if (previousView.current !== view) {
+          (view === 'browse' ? closeRef : changeDirRef).current?.focus();
+        }
+        previousView.current = view;
+        wasConfirming.current = confirming;
+      }, [confirming, view]);
+
       useEffect(
         function () {
           const onKey = function (event) {
-            if (event.key !== 'Escape') return;
+            if (event.key !== 'Escape' || isComposing(event)) return;
             if (confirming) setConfirming(false);
             else if (view === 'browse') setView('main');
             else if (menu !== null) setMenu(null);
@@ -2397,8 +2533,24 @@ window.__ModuleLoader__.load({
             document.removeEventListener('keydown', onKey);
           };
         },
-        [confirming, view, props.onClose],
+        [confirming, view, menu, props.onClose],
       );
+
+      // Keep Tab inside the topmost surface, including the confirmation dialog.
+      const onDialogKey = function (event) {
+        if (event.key !== 'Tab') return;
+        const modal = event.currentTarget;
+        const scope = modal.querySelector('.cd-confirm, .cd-select-menu') || modal;
+        const controls = Array.from(scope.querySelectorAll('button:enabled, a[href], input:enabled'))
+          .filter((node) => node.tabIndex >= 0 && !node.closest('[inert], [aria-hidden="true"]'));
+        if (!controls.length) return;
+        const first = controls[0];
+        const last = controls[controls.length - 1];
+        if (!controls.includes(event.target) || event.target === (event.shiftKey ? first : last)) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus();
+        }
+      };
 
       const chooseTheme = function (id) {
         setPreference(id);
@@ -2547,6 +2699,11 @@ window.__ModuleLoader__.load({
             ];
       const currentLocale = locale === 'en' ? t('language.en') : t('language.zh');
 
+      const selectTab = function (id) {
+        setTab(id);
+        setMenu(null);
+        setStatus(null);
+      };
       const tabButton = function (id, label, icon) {
         const active = tab === id;
         return h(
@@ -2555,17 +2712,39 @@ window.__ModuleLoader__.load({
             key: id,
             type: 'button',
             role: 'tab',
+            ref: id === 'data' ? dataTabRef : generalTabRef,
+            id: panelId + '-tab-' + id,
+            tabIndex: active ? 0 : -1,
+            'aria-controls': panelId + '-' + id,
             'aria-selected': active ? 'true' : 'false',
             className: 'cd-tab' + (active ? ' cd-tab-on' : ''),
-            onClick: function () {
-              setTab(id);
-              setMenu(null);
-              setStatus(null);
+            onClick: () => selectTab(id),
+            onKeyDown: function (event) {
+              if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+              event.preventDefault();
+              const next = event.key === 'Home' ? 'general' : event.key === 'End' ? 'data'
+                : id === 'general' ? 'data' : 'general';
+              selectTab(next);
+              (next === 'data' ? dataTabRef : generalTabRef).current?.focus();
             },
           },
           h(Icon, { name: icon, size: 17 }),
           h('span', null, label),
         );
+      };
+
+      const pane = function (id, contents) {
+        const hidden = tab !== id;
+        return h('div', {
+          className: 'cd-pane-slot',
+          role: 'tabpanel',
+          id: panelId + '-' + id,
+          'aria-labelledby': panelId + '-tab-' + id,
+          'aria-hidden': hidden ? 'true' : undefined,
+          // Both panes stay mounted for swipe transitions. React 18 and 19
+          // handle the inert attribute differently, so set the DOM property.
+          ref: function (node) { if (node) node.inert = hidden; },
+        }, contents);
       };
 
       /** Horizontal swipe between the two panes, mirroring the tab buttons. */
@@ -2604,15 +2783,8 @@ window.__ModuleLoader__.load({
         setDrag(null);
         if (!start || start.mode !== 'x') return;
         const threshold = Math.min(96, start.width * 0.22);
-        if (start.dx <= -threshold && tabIndex === 0) {
-          setMenu(null);
-          setStatus(null);
-          setTab('data');
-        } else if (start.dx >= threshold && tabIndex === 1) {
-          setMenu(null);
-          setStatus(null);
-          setTab('general');
-        }
+        if (start.dx <= -threshold && tabIndex === 0) selectTab('data');
+        else if (start.dx >= threshold && tabIndex === 1) selectTab('general');
       };
 
       const updateHint = function () {
@@ -2837,6 +3009,7 @@ window.__ModuleLoader__.load({
                   {
                     type: 'button',
                     className: 'cd-pill-btn' + (row.danger ? ' cd-pill-btn-danger' : ''),
+                    ref: row.danger ? deleteAllRef : row.key === 'location' ? changeDirRef : undefined,
                     disabled: row.disabled === true,
                     onClick: row.onClick,
                   },
@@ -2979,7 +3152,7 @@ window.__ModuleLoader__.load({
 
       return h(
         'div',
-        { className: 'cd-modal' },
+        { className: 'cd-modal', onKeyDown: onDialogKey },
         h('div', { className: 'cd-modal-mask', onClick: props.onClose }),
         h(
           'section',
@@ -2991,6 +3164,7 @@ window.__ModuleLoader__.load({
             h(
               'button',
               {
+                ref: closeRef,
                 type: 'button',
                 className: 'cd-iconbtn cd-iconbtn-sm',
                 title: t('action.close'),
@@ -3029,8 +3203,8 @@ window.__ModuleLoader__.load({
                         transition: drag === null ? undefined : 'none',
                       },
                     },
-                    h('div', { className: 'cd-pane-slot' }, renderGeneral()),
-                    h('div', { className: 'cd-pane-slot' }, renderData()),
+                    pane('general', renderGeneral()),
+                    pane('data', renderData()),
                   ),
                 ),
               ),
@@ -3078,6 +3252,18 @@ window.__ModuleLoader__.load({
                   {
                     className: 'cd-select-menu' + (menu.openUp ? ' cd-select-menu-up' : ''),
                     role: 'listbox',
+                    ref: listRef,
+                    'aria-label': t(menu.kind === 'voice' ? 'settings.ttsVoice' : 'settings.language'),
+                    onKeyDown: function (event) {
+                      if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+                      const choices = Array.from(event.currentTarget.querySelectorAll('[role="option"]'));
+                      if (!choices.length) return;
+                      event.preventDefault();
+                      const offset = event.key === 'ArrowUp' ? -1 : 1;
+                      const next = event.key === 'Home' ? 0 : event.key === 'End' ? choices.length - 1
+                        : (choices.indexOf(event.target) + offset + choices.length) % choices.length;
+                      choices[next].focus();
+                    },
                     style: Object.assign(
                       {
                         right: menu.right + 'px',
@@ -3159,6 +3345,7 @@ window.__ModuleLoader__.load({
                       {
                         type: 'button',
                         className: 'cd-btn',
+                        autoFocus: true,
                         onClick: function () {
                           setConfirming(false);
                         },
@@ -3187,6 +3374,12 @@ window.__ModuleLoader__.load({
     }
 
     /* ----------------------------------------------------------------- sider */
+
+    /** Some WebViews report 229 on the Enter that commits an IME candidate. */
+    function isComposing(event) {
+      const native = event.nativeEvent || event;
+      return event.isComposing || native.isComposing || native.keyCode === 229;
+    }
 
     function Sider(props) {
       const t = props.t;
@@ -3457,6 +3650,7 @@ window.__ModuleLoader__.load({
               setQuery(event.target.value);
             },
             onKeyDown: function (event) {
+              if (isComposing(event)) return;
               if (event.key === 'Enter') {
                 event.preventDefault();
                 if (visibleThreads.length > 0) props.onSelect(visibleThreads[0].id);
@@ -3724,6 +3918,7 @@ window.__ModuleLoader__.load({
       };
       /** 把 Tab / Shift+Tab 限制在对话框内，避免焦点跑到背后的页面上。 */
       const onDialogKeyDown = function (event) {
+        if (isComposing(event)) return;
         if (event.key === 'Escape') {
           event.stopPropagation();
           props.onCancel();
@@ -3765,7 +3960,7 @@ window.__ModuleLoader__.load({
               setDraft(event.target.value);
             },
             onKeyDown: function (event) {
-              if (event.key !== 'Enter') return;
+              if (event.key !== 'Enter' || isComposing(event)) return;
               event.preventDefault();
               save();
             },
@@ -3827,6 +4022,7 @@ window.__ModuleLoader__.load({
         props.onSave(trimmed);
       };
       const onDialogKeyDown = function (event) {
+        if (isComposing(event)) return;
         if (event.key === 'Escape') {
           event.stopPropagation();
           props.onCancel();
@@ -4038,6 +4234,9 @@ window.__ModuleLoader__.load({
       const t = props.t;
       const textareaRef = props.textareaRef;
       const fileRef = useRef(null);
+      // Put problems within reach even when the attachment list scrolls.
+      const missing = props.attachments.filter((file) => file.missing);
+      const cards = missing.length ? missing.concat(props.attachments.filter((file) => !file.missing)) : props.attachments;
 
       useEffect(
         function () {
@@ -4065,13 +4264,14 @@ window.__ModuleLoader__.load({
           ? h(
               'div',
               { className: 'cd-files' },
-              props.attachments.map(function (file) {
-                if (file.kind === 'image') {
+              cards.map(function (file) {
+                const removeLabel = t('file.remove').replace('{name}', file.name);
+                if (file.kind === 'image' && !file.checking && !file.missing) {
                   return h(ImageChip, {
                     key: file.id,
                     imageId: file.imageId,
                     name: file.name,
-                    removeLabel: t('action.delete'),
+                    removeLabel: removeLabel,
                     onRemove: function () {
                       props.onRemoveFile(file.id);
                     },
@@ -4079,16 +4279,18 @@ window.__ModuleLoader__.load({
                 }
                 return h(
                   'span',
-                  { key: file.id, className: 'cd-chip', title: file.name },
+                  { key: file.id, className: 'cd-chip' + (file.missing ? ' cd-chip-missing' : ''), title: file.name },
                   h(Icon, { name: 'file', size: 13 }),
-                  h('span', { className: 'cd-chip-name' }, file.name),
+                  h('span', { className: 'cd-chip-name' },
+                    file.missing ? t('file.missing').replace('{name}', file.name)
+                      : file.loading || file.checking ? t('file.reading').replace('{name}', file.name) : file.name),
                   h(
                     'button',
                     {
                       type: 'button',
                       className: 'cd-chip-x',
-                      title: t('action.delete'),
-                      'aria-label': t('action.delete'),
+                      title: removeLabel,
+                      'aria-label': removeLabel,
                       onClick: function () {
                         props.onRemoveFile(file.id);
                       },
@@ -4098,6 +4300,9 @@ window.__ModuleLoader__.load({
                 );
               }),
             )
+          : null,
+        missing.length > 0
+          ? h('div', { className: 'cd-file-warning', role: 'alert' }, t('file.reattach'))
           : null,
         h(
           'div',
@@ -4113,8 +4318,7 @@ window.__ModuleLoader__.load({
               props.onChange(event.target.value);
             },
             onKeyDown: function (event) {
-              if (event.key !== 'Enter' || event.shiftKey) return;
-              if (event.nativeEvent && event.nativeEvent.isComposing) return;
+              if (event.key !== 'Enter' || event.shiftKey || isComposing(event)) return;
               event.preventDefault();
               submit();
             },
@@ -4182,7 +4386,7 @@ window.__ModuleLoader__.load({
                   props.onOpenModel();
                 },
               },
-              h('span', { className: 'cd-model-chip-name' }, props.modelLabel),
+              h('span', { className: 'cd-model-chip-name', title: props.modelLabel }, props.modelLabel),
               h(Icon, { name: 'chevronDown', size: 14 }),
             ),
             h('input', {
@@ -4207,7 +4411,7 @@ window.__ModuleLoader__.load({
                 title: props.recording ? t('action.voiceStop') : t('action.voice'),
                 'aria-label': props.recording ? t('action.voiceStop') : t('action.voice'),
                 'aria-pressed': props.recording ? 'true' : 'false',
-                disabled: props.transcribing,
+                disabled: props.voiceBusy,
                 onClick: function () {
                   props.onVoice();
                 },
@@ -4236,7 +4440,7 @@ window.__ModuleLoader__.load({
                     title: t('action.send'),
                     'aria-label': t('action.send'),
                     disabled:
-                      (props.value.trim() === '' && props.attachments.length === 0) || props.transcribing,
+                      (props.value.trim() === '' && props.attachments.length === 0) || props.inputBusy,
                     onClick: submit,
                   },
                   h(Icon, { name: 'arrowUp', size: 18 }),
@@ -4260,6 +4464,7 @@ window.__ModuleLoader__.load({
           drafts: loadDrafts(),
           fontSize: loadFontSize(),
         });
+        initial.current.draftFiles = loadDraftFiles(initial.current.threads);
       }
 
       const [threads, setThreads] = useState(initial.current.threads);
@@ -4295,10 +4500,17 @@ window.__ModuleLoader__.load({
       const [drawerOpen, setDrawerOpen] = useState(false);
       const [drawerClosing, setDrawerClosing] = useState(false);
       const [copiedId, setCopiedId] = useState(null);
-      const [attachments, setAttachments] = useState([]);
+      // Only lightweight references live here. Keep in-flight reads with their
+      // original draft, even if the user changes conversation before they finish.
+      const [draftFiles, setDraftFiles] = useState(initial.current.draftFiles);
+      const draftFilesRef = useRef(draftFiles);
+      const changeFiles = useCallback(function (update) {
+        const next = update(draftFilesRef.current);
+        draftFilesRef.current = next;
+        setDraftFiles(next);
+      }, []);
       const [toast, setToast] = useState(null);
-      const [recording, setRecording] = useState(false);
-      const [transcribing, setTranscribing] = useState(false);
+      const [voicePhase, setVoicePhase] = useState(null);
       const [selecting, setSelecting] = useState(false);
       const [selectedIds, setSelectedIds] = useState([]);
       const [renameTarget, setRenameTarget] = useState(null);
@@ -4321,10 +4533,11 @@ window.__ModuleLoader__.load({
       const [contextWindow, setContextWindow] = useState(function () {
         return loadContextWindow();
       });
-      /** 用量明细面板：'turn' | 'context' | null。 */
+      /** 单轮面板绑定被点击的消息；会话和上下文面板按当前会话计算。 */
       const [usagePanel, setUsagePanel] = useState(null);
 
       const bodyRef = useRef(null);
+      const followBottomRef = useRef(true);
       const jumpTimerRef = useRef(0);
       const [showJump, setShowJump] = useState(false);
       const findInputRef = useRef(null);
@@ -4332,7 +4545,7 @@ window.__ModuleLoader__.load({
       modelChoiceRef.current = modelChoice;
       const textareaRef = useRef(null);
       const abortRef = useRef(null);
-      const recorderRef = useRef(null);
+      const voiceTaskRef = useRef(null);
       const toastTimerRef = useRef(null);
       const saveTimerRef = useRef(null);
       const undoTimerRef = useRef(null);
@@ -4349,18 +4562,31 @@ window.__ModuleLoader__.load({
       const saveNow = useCallback(function (list, active) {
         try {
           window.localStorage.setItem(STORE_THREADS, JSON.stringify(list));
+        } catch (error) {
+          setStorageError(true);
+          return false;
+        }
+        // Remembering which conversation was open is best-effort. The list
+        // itself is already durable if only this second write fails.
+        try {
           if (active === null || active === undefined) window.localStorage.removeItem(STORE_ACTIVE);
           else window.localStorage.setItem(STORE_ACTIVE, active);
         } catch (error) {
           // 配额满时不能让界面报错，但必须让用户知道最近的改动可能没保存。
           setStorageError(true);
         }
+        return true;
       }, []);
 
       /** 草稿单独存：输入框按会话隔离，切换对话既不串也不丢。 */
       const latestDraftsRef = useRef(initial.current.drafts);
       latestDraftsRef.current = drafts;
       const saveDraftsNow = useCallback(function (map) {
+        try {
+          saveDraftFiles(draftFilesRef.current);
+        } catch (error) {
+          setStorageError(true);
+        }
         try {
           const clean = {};
           Object.keys(map).forEach(function (key) {
@@ -4374,6 +4600,24 @@ window.__ModuleLoader__.load({
       }, []);
 
       const draftKey = activeId === null ? DRAFT_NEW : activeId;
+      const attachments = draftFiles.filter((file) => file.draftKey === draftKey);
+      const recording = voicePhase === 'recording';
+      const ownsVoice = voiceTaskRef.current?.draftKey === draftKey;
+      const transcribing = ownsVoice && voicePhase === 'transcribing';
+      const inputBusy = ownsVoice || attachments.some((file) => file.loading || file.checking || file.missing);
+      // Check only the active draft. Ignore results after navigation, removal or
+      // unmount so an old lookup can never reinsert a dismissed attachment.
+      useEffect(function () {
+        const pendingChecks = draftFiles.filter((file) => file.draftKey === draftKey && file.checking);
+        if (!pendingChecks.length) return;
+        let stale = false;
+        Promise.all(pendingChecks.map(hasDraftFile)).then(function (found) {
+          if (stale) return;
+          const checked = new Map(pendingChecks.map((file, i) => [file, { ...file, checking: false, missing: !found[i] }]));
+          changeFiles((all) => all.map((file) => checked.get(file) || file));
+        });
+        return () => { stale = true; };
+      }, [draftKey, draftFiles, changeFiles]);
       const draft = drafts[draftKey] === undefined ? '' : drafts[draftKey];
       const setDraftFor = useCallback(function (key, value) {
         setDrafts(function (previous) {
@@ -4386,7 +4630,7 @@ window.__ModuleLoader__.load({
           return next;
         });
       }, []);
-      /** 输入框默认写当前会话；异步回调（如转写）也总能落到最新会话上。 */
+      /** 同步输入跟随当前会话，异步任务保留启动时的草稿键。 */
       const draftKeyRef = useRef(draftKey);
       draftKeyRef.current = draftKey;
       const setDraft = useCallback(
@@ -4397,6 +4641,10 @@ window.__ModuleLoader__.load({
       );
 
       const dict = localeId === 'en' ? en : zh;
+      const countLabel = function (key, count) {
+        const label = count === 1 && dict[key + '.one'] ? dict[key + '.one'] : dict[key];
+        return label.replace('{count}', String(count));
+      };
       const t = useCallback(
         function (key) {
           return dict[key] === undefined ? key : dict[key];
@@ -4461,7 +4709,7 @@ window.__ModuleLoader__.load({
             if (message.role === 'assistant' && message.usage) {
               const totals = usageTotals(message.usage);
               if (totals !== null) {
-                return { usage: message.usage, totals: totals, context: message.context || null };
+                return { totals, context: message.context || null, contextWindow: message.contextWindow };
               }
             }
           }
@@ -4472,12 +4720,14 @@ window.__ModuleLoader__.load({
       /** 近似上下文占用：上一次计费输入 + 本轮输出，占 route 声明的窗口。 */
       const occupancy = useMemo(
         function () {
-          if (contextWindow === null || activeUsage === null) return null;
+          if (activeUsage === null) return null;
+          const size = activeUsage.contextWindow || contextWindow;
+          if (!size) return null;
           const used = activeUsage.totals.input + activeUsage.totals.output;
           return {
             used: used,
-            window: contextWindow,
-            percent: Math.min(100, Math.round((used / contextWindow) * 100)),
+            window: size,
+            percent: Math.min(100, Math.round((used / size) * 100)),
           };
         },
         [contextWindow, activeUsage],
@@ -4499,7 +4749,10 @@ window.__ModuleLoader__.load({
           let ttftCount = 0;
           let timedOutput = 0;
           for (const message of activeThread.messages) {
-            if (message.role === 'user') rounds += 1;
+            if (message.role === 'user') {
+              rounds += 1;
+              continue;
+            }
             const totals = usageTotals(message.usage);
             if (totals !== null) {
               tokens += totals.input + totals.output;
@@ -4508,17 +4761,20 @@ window.__ModuleLoader__.load({
               uncached += totals.uncached;
               output += totals.output;
             }
+            if (message.error || message.stopped) continue;
             const elapsed = Number(message.elapsed);
             if (!Number.isFinite(elapsed) || elapsed <= 0) continue;
             modelMs += elapsed;
-            if (totals !== null) timedOutput += totals.output;
             const ttft = Number(message.ttft);
-            if (Number.isFinite(ttft) && ttft > 0 && ttft < elapsed) {
+            if (Number.isFinite(ttft) && ttft > 0 && ttft <= elapsed) {
               ttftSum += ttft;
               ttftCount += 1;
-              genMs += elapsed - ttft;
-            } else {
-              genMs += elapsed;
+            }
+            // Only pair output with time from the same measured turns.
+            const duration = elapsed - (Number.isFinite(ttft) && ttft > 0 ? ttft : 0);
+            if (totals !== null && totals.output > 0 && duration > 0) {
+              timedOutput += totals.output;
+              genMs += duration;
             }
           }
           return {
@@ -4729,7 +4985,7 @@ window.__ModuleLoader__.load({
             clearTimeout(timer);
           };
         },
-        [drafts, saveDraftsNow],
+        [drafts, draftFiles, saveDraftsNow],
       );
 
       /**
@@ -4758,20 +5014,11 @@ window.__ModuleLoader__.load({
 
       useEffect(
         function () {
+          // React may run the mount/cleanup cycle twice in development.
+          draftFilesRef.current = initial.current.draftFiles;
           return function () {
             if (abortRef.current) abortRef.current.abort();
-            if (recorderRef.current) {
-              const recorder = recorderRef.current;
-              recorderRef.current = null;
-              try {
-                recorder.stream.getTracks().forEach(function (track) {
-                  track.stop();
-                });
-                recorder.context.close();
-              } catch (error) {
-                /* teardown races are harmless */
-              }
-            }
+            draftFilesRef.current = [];
             if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
             if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
             if (drawerTimerRef.current) clearTimeout(drawerTimerRef.current);
@@ -4783,17 +5030,32 @@ window.__ModuleLoader__.load({
 
       useEffect(
         function () {
+          followBottomRef.current = true;
+          if (jumpTimerRef.current) clearTimeout(jumpTimerRef.current);
+          jumpTimerRef.current = 0;
+        },
+        [activeId],
+      );
+
+      // Keep following new tokens until the reader deliberately scrolls up.
+      useEffect(
+        function () {
           const element = bodyRef.current;
           if (!element) return;
+          if (!followBottomRef.current) {
+            setShowJump(element.scrollHeight - element.scrollTop - element.clientHeight > 240);
+            return;
+          }
           element.scrollTop = element.scrollHeight;
           setShowJump(false);
         },
-        [threads, activeId],
+        [activeId, activeThread?.messages],
       );
       /** 消息区滚离底部超过一屏时显示「回到底部」，点击后线性滚回。 */
       const syncJumpButton = function (element) {
         if (!element) return;
         const distance = element.scrollHeight - element.scrollTop - element.clientHeight;
+        if (Number.isFinite(distance)) followBottomRef.current = distance <= 32;
         setShowJump(Number.isFinite(distance) && distance > 240);
       };
 
@@ -4803,6 +5065,7 @@ window.__ModuleLoader__.load({
         const start = element.scrollTop;
         const target = element.scrollHeight - element.clientHeight;
         if (!Number.isFinite(target) || target <= start) {
+          followBottomRef.current = true;
           setShowJump(false);
           return;
         }
@@ -4811,6 +5074,7 @@ window.__ModuleLoader__.load({
           typeof window.matchMedia === 'function' &&
           window.matchMedia('(prefers-reduced-motion: reduce)').matches;
         if (reduceMotion) {
+          followBottomRef.current = true;
           element.scrollTop = target;
           setShowJump(false);
           return;
@@ -4820,11 +5084,13 @@ window.__ModuleLoader__.load({
         if (jumpTimerRef.current) clearTimeout(jumpTimerRef.current);
         const tick = function () {
           const progress = Math.min(1, (Date.now() - startedAt) / duration);
-          element.scrollTop = start + (target - start) * progress;
+          const bottom = element.scrollHeight - element.clientHeight;
+          element.scrollTop = start + (bottom - start) * progress;
           if (progress < 1) {
             jumpTimerRef.current = setTimeout(tick, 16);
           } else {
             jumpTimerRef.current = 0;
+            followBottomRef.current = true;
             setShowJump(false);
           }
         };
@@ -4890,8 +5156,8 @@ window.__ModuleLoader__.load({
       const stopSpeaking = useCallback(function () {
         const current = speechRef.current;
         speechRef.current = null;
-        setSpeakingId(null);
         if (current === null) return;
+        setSpeakingId(null);
         try {
           current.controller.abort();
         } catch (error) {
@@ -4903,6 +5169,10 @@ window.__ModuleLoader__.load({
           /* already closed */
         }
       }, []);
+
+      useEffect(function () {
+        return stopSpeaking;
+      }, [activeId, stopSpeaking]);
 
       const scheduleSamples = function (state, samples) {
         if (state.context.state === 'closed') return;
@@ -4943,13 +5213,17 @@ window.__ModuleLoader__.load({
           try {
             context = new Ctor({ sampleRate: 24000 });
           } catch (error) {
-            context = new Ctor();
+            try {
+              context = new Ctor();
+            } catch {
+              showToast(t('toast.ttsFailed'));
+              return;
+            }
           }
           const controller = new AbortController();
           const state = { messageId: message.id, controller: controller, context: context, nextTime: 0, sources: 0 };
           speechRef.current = state;
           setSpeakingId(message.id);
-          let finalText = '';
           try {
             const response = await fetch(API + '/tts', {
               method: 'POST',
@@ -4961,16 +5235,18 @@ window.__ModuleLoader__.load({
               let detail = '';
               try {
                 const body = await response.json();
-                detail = body.message || body.error || '';
+                detail = body.error || body.message || '';
               } catch (error) {
                 detail = '';
               }
               throw new Error(detail || 'HTTP ' + response.status);
             }
+            if (controller.signal.aborted) return;
             const reader = response.body.getReader();
             let carry = null;
             for (;;) {
               const step = await reader.read();
+              if (controller.signal.aborted) return;
               if (step.done) break;
               let bytes = step.value;
               if (carry !== null) {
@@ -4993,6 +5269,7 @@ window.__ModuleLoader__.load({
               }
               scheduleSamples(state, samples);
             }
+            if (state.nextTime === 0) throw new Error('tts-empty');
             const poll = function () {
               if (speechRef.current !== state) return;
               if (state.context.state === 'closed') return;
@@ -5006,8 +5283,7 @@ window.__ModuleLoader__.load({
           } catch (error) {
             if (controller.signal.aborted) return;
             stopSpeaking();
-            const message_ = String(error && error.message ? error.message : error);
-            showToast(message_.indexOf('no-key') >= 0 ? t('toast.ttsNoKey') : t('toast.ttsFailed'));
+            showToast(t(error?.message === 'no-key' ? 'toast.ttsNoKey' : 'toast.ttsFailed'));
           }
         },
         [showToast, stopSpeaking, t],
@@ -5038,6 +5314,7 @@ window.__ModuleLoader__.load({
       /** Run one model turn against the Host route and fold the NDJSON stream in. */
       const runAssistant = useCallback(
         async function (threadId, history, assistantId, deepThinking, webSearch) {
+          followBottomRef.current = true;
           setThreads(function (previous) {
             return previous.map(function (thread) {
               if (thread.id !== threadId) return thread;
@@ -5052,155 +5329,128 @@ window.__ModuleLoader__.load({
           abortRef.current = controller;
           const startedAt = Date.now();
           let firstTokenAt = 0;
-          const lastUser = history
-            .slice()
-            .reverse()
-            .find(function (message) {
-              return message.role === 'user';
-            });
-          const payload = {
-            thinking: deepThinking === true,
-            search: webSearch === true,
-            ...(modelChoiceRef.current ? { model: modelChoiceRef.current } : {}),
-            query: lastUser && typeof lastUser.text === 'string' ? lastUser.text : '',
-            messages: await Promise.all(
-              history.map(async function (message) {
-                return { role: message.role, text: await composeMessageText(message) };
-              }),
-            ),
-          };
+          let text = '';
+          let reasoning = '';
+          let complete = false;
           try {
+            const lastUser = history
+              .slice()
+              .reverse()
+              .find(function (message) {
+                return message.role === 'user';
+              });
+            const payload = await composeChatBody(history, {
+              thinking: deepThinking === true,
+              search: webSearch === true,
+              ...(modelChoiceRef.current ? { model: modelChoiceRef.current } : {}),
+              query: lastUser && typeof lastUser.text === 'string' ? lastUser.text.trim().slice(0, 300) : '',
+            }, controller.signal);
+            if (controller.signal.aborted) return;
+            if (payload === null) throw new Error(t('error.chatTooLarge'));
+            if (payload.truncated) showToast(t('toast.truncated'));
             const response = await fetch(`${API}/chat`, {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
-              body: JSON.stringify(payload),
+              body: payload.body,
               signal: controller.signal,
             });
             if (!response.ok) {
-              let detail = '';
-              try {
-                const body = await response.json();
-                detail = body.message || body.error || '';
-              } catch (error) {
-                detail = '';
-              }
-              throw new Error(detail || `HTTP ${response.status}`);
+              const body = await response.json().catch(() => ({}));
+              if (response.status === 413) throw new Error(t('error.chatTooLarge'));
+              if (body?.error === 'model-unavailable') throw new Error(t('error.noModel'));
+              if (body?.error === 'llm-unavailable') throw new Error(t('error.noService'));
+              throw new Error(body?.message || body?.error || `HTTP ${response.status}`);
             }
-            const reader = response.body.getReader();
-            const decoder = new TextDecoder();
-            let buffered = '';
-            let text = '';
-            let reasoning = '';
-            for (;;) {
-              const step = await reader.read();
-              if (step.done) break;
-              buffered += decoder.decode(step.value, { stream: true });
-              let newline = buffered.indexOf('\n');
-              while (newline >= 0) {
-                const line = buffered.slice(0, newline).trim();
-                buffered = buffered.slice(newline + 1);
-                newline = buffered.indexOf('\n');
-                if (line === '') continue;
-                let frame;
-                try {
-                  frame = JSON.parse(line);
-                } catch (error) {
-                  continue;
+            for await (const frame of readChatFrames(response.body, controller.signal)) {
+              if (controller.signal.aborted) break;
+              if (frame.type === 'text' || frame.type === 'reasoning') {
+                if (typeof frame.text !== 'string' || frame.text === '') continue;
+                if (firstTokenAt === 0) firstTokenAt = Date.now();
+                if (frame.type === 'text') text += frame.text;
+                else reasoning += frame.text;
+                const value = frame.type === 'text' ? text : reasoning;
+                patchMessage(threadId, assistantId, function () {
+                  return { [frame.type]: value };
+                });
+              } else if (frame.type === 'search') {
+                patchMessage(threadId, assistantId, function (current) {
+                  return {
+                    search: {
+                      phase: frame.phase,
+                      sources: frame.sources || (current.search && current.search.sources) || [],
+                      message: frame.message || '',
+                    },
+                  };
+                });
+              } else if (frame.type === 'usage') {
+                patchMessage(threadId, assistantId, function () {
+                  return { usage: frame.usage || null };
+                });
+              } else if (frame.type === 'context') {
+                patchMessage(threadId, assistantId, function () {
+                  return {
+                    context: {
+                      system: Number(frame.system) || 0,
+                      messages: Number(frame.messages) || 0,
+                      tools: Number(frame.tools) || 0,
+                    },
+                  };
+                });
+              } else if (frame.type === 'model') {
+                if (typeof frame.contextWindow === 'number' && frame.contextWindow > 0) {
+                  setContextWindow(frame.contextWindow);
+                  saveContextWindow(frame.contextWindow);
+                  patchMessage(threadId, assistantId, () => ({ contextWindow: frame.contextWindow }));
                 }
-                if (
-                  firstTokenAt === 0 &&
-                  (frame.type === 'text' || frame.type === 'reasoning' || frame.type === 'search')
-                ) {
-                  firstTokenAt = Date.now();
-                }
-                if (frame.type === 'text') {
-                  text += frame.text;
-                  patchMessage(threadId, assistantId, function () {
-                    return { text: text };
-                  });
-                } else if (frame.type === 'reasoning') {
-                  reasoning += frame.text;
-                  patchMessage(threadId, assistantId, function () {
-                    return { reasoning: reasoning };
-                  });
-                } else if (frame.type === 'search') {
-                  patchMessage(threadId, assistantId, function (current) {
-                    return {
-                      search: {
-                        phase: frame.phase,
-                        sources: frame.sources || (current.search && current.search.sources) || [],
-                        message: frame.message || '',
-                      },
-                    };
-                  });
-                } else if (frame.type === 'usage') {
-                  patchMessage(threadId, assistantId, function () {
-                    return { usage: frame.usage || null };
-                  });
-                } else if (frame.type === 'context') {
-                  patchMessage(threadId, assistantId, function () {
-                    return {
-                      context: {
-                        system: Number(frame.system) || 0,
-                        messages: Number(frame.messages) || 0,
-                        tools: Number(frame.tools) || 0,
-                      },
-                    };
-                  });
-                } else if (frame.type === 'model') {
-                  if (typeof frame.contextWindow === 'number' && frame.contextWindow > 0) {
-                    setContextWindow(frame.contextWindow);
-                    saveContextWindow(frame.contextWindow);
-                  }
-                } else if (frame.type === 'error') {
-                  patchMessage(threadId, assistantId, function () {
-                    return { error: frame.message || t('toast.network') };
-                  });
-                }
+              } else if (frame.type === 'error') {
+                throw new Error(frame.message || t('toast.network'));
+              } else if (frame.type === 'done') {
+                if (frame.reason === 'error') throw new Error(t('toast.network'));
+                if (text.trim() === '') throw new Error(t('error.empty'));
+                complete = true;
+                break;
               }
             }
-            finalText = text;
-            patchMessage(threadId, assistantId, function () {
-              return {};
-            });
+            if (!complete && !controller.signal.aborted) throw new Error(t('error.incomplete'));
           } catch (error) {
-            if (controller.signal.aborted) {
+            if (!controller.signal.aborted) {
+              const detail = error && error.name === 'SyntaxError'
+                ? t('error.incomplete')
+                : error && error.name !== 'TypeError' && error.message
+                  ? error.message
+                  : t('toast.network');
               patchMessage(threadId, assistantId, function () {
-                return { stopped: true };
-              });
-            } else {
-              const message =
-                error && error.name === 'TypeError'
-                  ? t('toast.network')
-                  : error && error.message
-                    ? error.message
-                    : String(error);
-              patchMessage(threadId, assistantId, function () {
-                return { error: message };
+                return { error: detail };
               });
             }
           } finally {
             const elapsedMs = Date.now() - startedAt;
-            patchMessage(threadId, assistantId, function () {
+            const stopped = controller.signal.aborted;
+            patchMessage(threadId, assistantId, function (current) {
               return {
                 elapsed: elapsedMs,
                 ttft: firstTokenAt > 0 ? firstTokenAt - startedAt : 0,
+                ...(stopped ? { stopped: true } : {}),
+                ...(current.search?.phase === 'start' ? { search: null } : {}),
               };
             });
-            abortRef.current = null;
-            setPending(false);
-            if (autoReadRef.current && !controller.signal.aborted && finalText.trim() !== '' && speakRef.current !== null) {
-              speakRef.current({ id: assistantId, role: 'assistant', text: finalText });
+            // A stopped request can finish after the next turn has already begun.
+            if (abortRef.current === controller) {
+              abortRef.current = null;
+              setPending(false);
+              if (complete && !stopped && autoReadRef.current && speakRef.current !== null) {
+                speakRef.current({ id: assistantId, role: 'assistant', text: text });
+              }
             }
           }
         },
-        [patchMessage, t],
+        [patchMessage, showToast, t],
       );
 
       const send = useCallback(
         function () {
           const text = draft.trim();
-          if ((text === '' && attachments.length === 0) || pending) return;
+          if ((text === '' && attachments.length === 0) || pending || inputBusy) return;
           const targetId = activeId || newId('c');
           const stamp = Date.now();
           const files = [];
@@ -5251,29 +5501,11 @@ window.__ModuleLoader__.load({
             });
           });
           setActiveId(targetId);
-          setDraftFor(activeId === null ? DRAFT_NEW : activeId, '');
-          setAttachments([]);
+          setDraftFor(draftKey, '');
+          changeFiles((all) => all.filter((file) => file.draftKey !== draftKey));
           runAssistant(targetId, history, newId('a'), thinking, search);
         },
-        [draft, attachments, pending, activeId, threads, runAssistant, t, thinking, search, setDraftFor],
-      );
-
-      const regenerate = useCallback(
-        function () {
-          if (!activeThread || pending) return;
-          const messages = activeThread.messages;
-          let cut = messages.length;
-          while (cut > 0 && messages[cut - 1].role === 'assistant') cut -= 1;
-          const kept = messages.slice(0, cut);
-          setThreads(function (previous) {
-            return previous.map(function (thread) {
-              if (thread.id !== activeThread.id) return thread;
-              return Object.assign({}, thread, { messages: kept });
-            });
-          });
-          runAssistant(activeThread.id, kept, newId('a'), thinking, search);
-        },
-        [activeThread, pending, runAssistant, thinking, search],
+        [draft, draftKey, attachments, inputBusy, pending, activeId, threads, runAssistant, t, thinking, search, setDraftFor, changeFiles],
       );
 
       const stop = useCallback(function () {
@@ -5290,8 +5522,7 @@ window.__ModuleLoader__.load({
             return message.id === messageId;
           });
           if (index < 0) return;
-          if (abortRef.current) abortRef.current.abort();
-          setPending(false);
+          stop();
           const edited = Object.assign({}, thread.messages[index], { text: text });
           const history = thread.messages.slice(0, index).concat(edited);
           setThreads(function (previous) {
@@ -5302,18 +5533,17 @@ window.__ModuleLoader__.load({
           });
           runAssistant(thread.id, history, newId('a'), thinking, search);
         },
-        [activeThread, thinking, search, runAssistant],
+        [activeThread, thinking, search, runAssistant, stop],
       );
 
-      /** 从某条回答分叉：把到该条为止的消息复制成新会话，接着换个方向继续问。 */
+      /** Fork through the chosen answer, or just its question for a historical retry. */
       const forkThread = useCallback(
         function (messageId) {
           const source = activeThread;
           if (!source) return;
-          const index = source.messages.findIndex(function (message) {
-            return message.id === messageId;
-          });
+          const index = source.messages.findIndex((message) => message.id === messageId);
           if (index < 0) return;
+          stop();
           const messages = source.messages.slice(0, index + 1).map(function (message) {
             return Object.assign({}, message, { id: newId('m') });
           });
@@ -5328,8 +5558,35 @@ window.__ModuleLoader__.load({
           setActiveId(forked.id);
           saveNow(next, forked.id);
           showToast(t('toast.forked'));
+          return forked;
         },
-        [activeThread, threads, t, saveNow, showToast],
+        [activeThread, threads, t, saveNow, showToast, stop],
+      );
+
+      const regenerate = useCallback(
+        function (messageId) {
+          if (!activeThread || pending) return;
+          const messages = activeThread.messages;
+          const index = messages.findIndex((message) => message.id === messageId);
+          if (index < 1 || messages[index].role !== 'assistant') return;
+          let question = index - 1;
+          while (question >= 0 && messages[question].role !== 'user') question -= 1;
+          if (question < 0) return;
+          if (index !== messages.length - 1 || question !== index - 1) {
+            const fork = forkThread(messages[question].id);
+            if (fork) runAssistant(fork.id, fork.messages, newId('a'), thinking, search);
+            return;
+          }
+          const kept = messages.slice(0, index);
+          setThreads(function (previous) {
+            return previous.map(function (thread) {
+              if (thread.id !== activeThread.id) return thread;
+              return Object.assign({}, thread, { messages: kept });
+            });
+          });
+          runAssistant(activeThread.id, kept, newId('a'), thinking, search);
+        },
+        [activeThread, pending, forkThread, runAssistant, thinking, search],
       );
 
       const copy = function (message) {
@@ -5364,138 +5621,142 @@ window.__ModuleLoader__.load({
         }
       };
 
+      const removeFile = useCallback(function (id) {
+        changeFiles((all) => all.filter((file) => file.id !== id));
+      }, [changeFiles]);
+
       const pickFiles = useCallback(
         async function (fileList) {
-          const picked = Array.prototype.slice.call(fileList);
-          for (const file of picked) {
-            if (attachments.length >= ATTACHMENT_LIMIT) {
+          const used = draftFilesRef.current.filter((file) => file.draftKey === draftKey).length;
+          const batch = [];
+          for (const file of Array.from(fileList)) {
+            if (used + batch.length >= ATTACHMENT_LIMIT) {
               showToast(t('toast.fileLimit'));
               break;
             }
-            if (typeof file.type === 'string' && file.type.indexOf('image/') === 0) {
-              if (file.size > IMAGE_FILE_LIMIT) {
-                showToast(t('toast.imageTooLarge'));
-                continue;
-              }
-              const blob = await prepareImageBlob(file);
-              const imageId = newId('img');
-              await putImage(imageId, blob);
-              setAttachments(function (previous) {
-                if (previous.length >= ATTACHMENT_LIMIT) return previous;
-                return previous.concat({ id: newId('f'), kind: 'image', name: file.name, imageId: imageId });
-              });
+            const image = typeof file.type === 'string' && file.type.startsWith('image/');
+            if (file.size > (image ? IMAGE_FILE_LIMIT : TEXT_FILE_LIMIT)) {
+              showToast(t(image ? 'toast.imageTooLarge' : 'toast.fileTooLarge'));
               continue;
             }
-            if (file.size > TEXT_FILE_LIMIT) {
-              showToast(t('toast.fileTooLarge'));
-              continue;
-            }
-            let content = '';
+            const slot = { id: newId('f'), draftKey: draftKey, name: file.name, loading: true };
+            batch.push({ file, image, slot });
+          }
+          if (!batch.length) return;
+          // Reserve the slots synchronously, including across overlapping selections.
+          changeFiles((all) => all.concat(batch.map((entry) => entry.slot)));
+          for (const { file, image, slot } of batch) {
+            if (!draftFilesRef.current.includes(slot)) continue;
             try {
-              content = await file.text();
+              const content = image ? await prepareImageBlob(file) : await file.text();
+              if (!draftFilesRef.current.includes(slot)) continue;
+              if (!image && content.includes('\u0000')) throw new Error('binary');
+              const id = newId(image ? 'img' : 'file');
+              if (image) await putImage(id, content);
+              else await putStoredFile(id, content);
+              if (!draftFilesRef.current.includes(slot)) continue;
+              const ready = image
+                ? { kind: 'image', imageId: id }
+                : { size: content.length, text: '', fileId: id };
+              changeFiles((all) => all.map((item) => item === slot ? { ...slot, loading: false, ...ready } : item));
             } catch (error) {
-              showToast(t('toast.fileUnsupported'));
-              continue;
+              if (!draftFilesRef.current.includes(slot)) continue;
+              removeFile(slot.id);
+              if (draftKey === draftKeyRef.current) {
+                showToast(t(image ? 'toast.imageUnsupported' : 'toast.fileUnsupported'));
+              }
             }
-            if (content.indexOf('\u0000') >= 0) {
-              showToast(t('toast.fileUnsupported'));
-              continue;
-            }
-            const fileId = newId('file');
-            await putStoredFile(fileId, content);
-            setAttachments(function (previous) {
-              if (previous.length >= ATTACHMENT_LIMIT) return previous;
-              return previous.concat({
-                id: newId('f'),
-                name: file.name,
-                size: content.length,
-                text: '',
-                fileId: fileId,
-              });
-            });
           }
         },
-        [attachments.length, showToast, t],
+        [draftKey, changeFiles, removeFile, showToast, t],
       );
 
-      const removeFile = function (id) {
-        setAttachments(function (previous) {
-          return previous.filter(function (file) {
-            return file.id !== id;
-          });
-        });
-      };
+      const cancelVoice = useCallback(function () {
+        const task = voiceTaskRef.current;
+        if (!task) return;
+        voiceTaskRef.current = null;
+        task.controller.abort();
+        if (task.recorder) releaseRecording(task.recorder);
+        setVoicePhase(null);
+      }, []);
 
-      const transcribe = useCallback(
-        async function (blob, seconds) {
-          if (seconds < 0.5) {
-            showToast(t('toast.tooShort'));
+      useEffect(function () {
+        return cancelVoice;
+      }, [cancelVoice]);
+
+      useEffect(function () {
+        const task = voiceTaskRef.current;
+        // Once recording has stopped, an in-flight transcript can finish in its
+        // own draft. Never carry a live microphone into another conversation.
+        if (task && task.draftKey !== draftKey && voicePhase !== 'transcribing') cancelVoice();
+      }, [draftKey, voicePhase, cancelVoice]);
+
+      const toggleVoice = useCallback(
+        async function () {
+          const current = voiceTaskRef.current;
+          if (current === null) {
+            const task = { draftKey, controller: new AbortController(), recorder: null };
+            voiceTaskRef.current = task;
+            setVoicePhase('starting');
+            try {
+              task.recorder = await beginRecording(task.controller.signal);
+              if (task.controller.signal.aborted) {
+                releaseRecording(task.recorder);
+                return;
+              }
+              setVoicePhase('recording');
+            } catch (error) {
+              if (task.controller.signal.aborted) return;
+              cancelVoice();
+              showToast(t('toast.micDenied'));
+            }
             return;
           }
-          setTranscribing(true);
+          if (!current.recorder) return;
+          const recorder = current.recorder;
+          current.recorder = null;
+          const signal = current.controller.signal;
+          setVoicePhase('transcribing');
           try {
-            const response = await fetch(`${API}/transcribe?lang=zh`, {
+            const result = await endRecording(recorder);
+            if (signal.aborted) return;
+            if (result.seconds < 0.5) {
+              showToast(t('toast.tooShort'));
+              return;
+            }
+            const response = await fetch(API + '/transcribe?lang=' + localeId, {
               method: 'POST',
               headers: { 'content-type': 'audio/wav' },
-              body: blob,
+              body: result.blob,
+              signal,
             });
-            const body = await response.json().catch(function () {
-              return {};
-            });
+            const body = await response.json().catch(() => ({}));
+            if (signal.aborted) return;
             if (!response.ok) throw new Error(body.message || body.error || 'asr-failed');
             const text = typeof body.text === 'string' ? body.text.trim() : '';
             if (text === '') {
               showToast(t('toast.emptyTranscript'));
               return;
             }
-            setDraft(function (current) {
-              return current.trim() === '' ? text : `${current}${text}`;
-            });
+            setDraftFor(current.draftKey, (value) => value.trim() === '' ? text : value + text);
           } catch (error) {
+            if (signal.aborted) return;
             const detail = error && error.message && error.message !== 'asr-failed' ? error.message : '';
-            showToast(detail === '' ? t('toast.asrFailed') : `${t('toast.asrFailed')}：${detail}`);
+            showToast(detail === '' ? t('toast.asrFailed') : t('toast.asrFailed') + '：' + detail);
           } finally {
-            setTranscribing(false);
-          }
-        },
-        [showToast, t],
-      );
-
-      const toggleVoice = useCallback(
-        async function () {
-          if (transcribing) return;
-          if (recorderRef.current !== null) {
-            const recorder = recorderRef.current;
-            recorderRef.current = null;
-            setRecording(false);
-            let result;
-            try {
-              result = await endRecording(recorder);
-            } catch (error) {
-              showToast(t('toast.asrFailed'));
-              return;
+            if (voiceTaskRef.current === current) {
+              voiceTaskRef.current = null;
+              setVoicePhase(null);
             }
-            transcribe(result.blob, result.seconds);
-            return;
-          }
-          try {
-            recorderRef.current = await beginRecording();
-            setRecording(true);
-          } catch (error) {
-            recorderRef.current = null;
-            setRecording(false);
-            showToast(t('toast.micDenied'));
           }
         },
-        [transcribing, transcribe, showToast, t],
+        [draftKey, localeId, setDraftFor, cancelVoice, showToast, t],
       );
 
       const startNew = function () {
         if (abortRef.current) abortRef.current.abort();
         setPending(false);
         setActiveId(null);
-        setDraftFor(DRAFT_NEW, '');
-        setAttachments([]);
         closeDrawer();
         setTimeout(function () {
           if (textareaRef.current) textareaRef.current.focus();
@@ -5503,19 +5764,23 @@ window.__ModuleLoader__.load({
       };
 
       const select = function (id) {
+        if (id === activeId) {
+          closeDrawer();
+          return;
+        }
         if (abortRef.current) abortRef.current.abort();
         setPending(false);
         setActiveId(id);
         closeDrawer();
-        setAttachments([]);
       };
 
       /** 删除立即落盘：切走面板会卸载本页，不能等防抖任务。 */
       const dropThreads = useCallback(
         function (ids) {
           if (ids.length === 0) return;
-          if (abortRef.current) abortRef.current.abort();
-          setPending(false);
+          if (ids.includes(activeId)) stop();
+          if (ids.includes(voiceTaskRef.current?.draftKey)) cancelVoice();
+          changeFiles((all) => all.filter((file) => !ids.includes(file.draftKey)));
           const next = threads.filter(function (thread) {
             return ids.indexOf(thread.id) < 0;
           });
@@ -5533,7 +5798,7 @@ window.__ModuleLoader__.load({
             return removed ? kept : previous;
           });
         },
-        [threads, activeId, saveNow],
+        [threads, activeId, saveNow, stop, changeFiles, cancelVoice],
       );
 
       /** 删除一律先弹二次确认，确认后才真正丢弃（不可恢复）。 */
@@ -5560,13 +5825,14 @@ window.__ModuleLoader__.load({
           if (removed.length === 0) return;
           // 只保留最近一次删除的撤销快照：再删一次，上一次就过期了。
           if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
-          setUndoDelete({ threads: removed, drafts: removedDrafts, activeId: activeId });
+          const files = draftFiles.filter((file) => ids.includes(file.draftKey) && !file.loading);
+          setUndoDelete({ threads: removed, drafts: removedDrafts, files: files, activeId: activeId });
           undoTimerRef.current = setTimeout(function () {
             undoTimerRef.current = null;
             setUndoDelete(null);
           }, UNDO_MS);
         },
-        [deleteTarget, threads, drafts, activeId, dropThreads],
+        [deleteTarget, threads, drafts, draftFiles, activeId, dropThreads],
       );
 
       /** 8 秒内点「撤销」：恢复会话、草稿；如果被删的是当时打开的会话就重新打开它。 */
@@ -5584,13 +5850,14 @@ window.__ModuleLoader__.load({
           setThreads(next);
           setActiveId(nextActive);
           saveNow(next, nextActive);
+          if (snapshot.files.length) changeFiles((all) => all.concat(snapshot.files));
           if (Object.keys(snapshot.drafts).length > 0) {
             setDrafts(function (previous) {
               return Object.assign({}, previous, snapshot.drafts);
             });
           }
         },
-        [undoDelete, threads, activeId, saveNow],
+        [undoDelete, threads, activeId, saveNow, changeFiles],
       );
 
       const renameThread = useCallback(
@@ -5874,28 +6141,29 @@ window.__ModuleLoader__.load({
               if (list === null) throw new Error('bad-format');
               imported = normalizeThreads(list);
             }
-            imported = await offloadFileBodies(imported);
             if (imported.length === 0) throw new Error('empty');
             /** 同一个文件导入两次、或文件内部有重复条目，都只保留一份。 */
-            const seen = {};
-            threads.forEach(function (thread) {
-              seen[threadFingerprint(thread)] = true;
-            });
+            const seen = new Set(latestSaveRef.current.threads.map(threadFingerprint));
             const fresh = [];
             imported.forEach(function (thread) {
               const fingerprint = threadFingerprint(thread);
-              if (seen[fingerprint]) return;
-              seen[fingerprint] = true;
+              if (seen.has(fingerprint)) return;
+              seen.add(fingerprint);
               fresh.push(thread);
             });
             const skipped = imported.length - fresh.length;
             if (fresh.length === 0) {
               return { ok: true, text: t('toast.importedNone').replace('{count}', String(skipped)) };
             }
-            const next = fresh.concat(threads);
+            await offloadFileBodies(fresh);
+            // A stream may have advanced during file reads. Merge with the
+            // latest snapshot and never interrupt an answer to open an import.
+            const current = latestSaveRef.current;
+            const next = fresh.concat(current.threads);
+            const active = abortRef.current ? current.activeId : fresh[0].id;
+            if (!saveNow(next, active)) return { ok: false, text: t('import.storage') };
             setThreads(next);
-            setActiveId(fresh[0].id);
-            saveNow(next, fresh[0].id);
+            setActiveId(active);
             if (skipped > 0) {
               return {
                 ok: true,
@@ -5920,20 +6188,23 @@ window.__ModuleLoader__.load({
             return { ok: false, text: t(key) };
           }
         },
-        [t, threads, saveNow],
+        [t, saveNow],
       );
 
       const deleteAllConversations = useCallback(
         function () {
-          if (abortRef.current) abortRef.current.abort();
-          setPending(false);
+          stop();
+          cancelVoice();
           setThreads([]);
           setActiveId(null);
           setDrafts({});
+          changeFiles(() => []);
+          setUndoDelete(null);
+          if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
           saveNow([], null);
           saveDraftsNow({});
         },
-        [saveNow, saveDraftsNow],
+        [saveNow, saveDraftsNow, changeFiles, cancelVoice, stop],
       );
 
       const collapsed = !wide || !sidebarOpen;
@@ -5953,10 +6224,10 @@ window.__ModuleLoader__.load({
               title: t('stats.sessionTitle'),
               'aria-haspopup': 'dialog',
               onClick: function () {
-                setUsagePanel('session');
+                setUsagePanel({ kind: 'session' });
               },
             },
-            t('stats.rounds').replace('{count}', String(threadStats.rounds)),
+            countLabel('stats.rounds', threadStats.rounds),
           ),
         );
       }
@@ -5971,7 +6242,7 @@ window.__ModuleLoader__.load({
               title: t('stats.tokensTitle'),
               'aria-haspopup': 'dialog',
               onClick: function () {
-                setUsagePanel('tokens');
+                setUsagePanel({ kind: 'tokens' });
               },
             },
             t('stats.tokens').replace('{count}', formatTokenCount(threadStats.tokens)),
@@ -5994,7 +6265,7 @@ window.__ModuleLoader__.load({
               title: t('stats.tokensTitle'),
               'aria-haspopup': 'dialog',
               onClick: function () {
-                setUsagePanel('tokens');
+                setUsagePanel({ kind: 'tokens' });
               },
             },
             t('stats.cache').replace('{percent}', String(threadStats.cacheHit)),
@@ -6009,7 +6280,7 @@ window.__ModuleLoader__.load({
               occupancy: occupancy,
               t: t,
               onOpen: function () {
-                setUsagePanel('context');
+                setUsagePanel({ kind: 'context' });
               },
             });
       const statsEmpty = statsLeft.length === 0 && statsMiddle.length === 0 && statsMeter === null;
@@ -6105,7 +6376,7 @@ window.__ModuleLoader__.load({
             'summary',
             null,
             h(Icon, { name: 'globe', size: 13 }),
-            h('span', null, t('search.count').replace('{count}', String(sources.length))),
+            h('span', null, countLabel('search.count', sources.length)),
           ),
           h(
             'div',
@@ -6158,6 +6429,7 @@ window.__ModuleLoader__.load({
               setFindIndex(0);
             },
             onKeyDown: function (event) {
+              if (isComposing(event)) return;
               if (event.key === 'Enter') {
                 event.preventDefault();
                 stepFind(event.shiftKey ? -1 : 1);
@@ -6298,7 +6570,7 @@ window.__ModuleLoader__.load({
        */
       const renderUsagePanel = function () {
         if (usagePanel === null) return null;
-        const kind = usagePanel;
+        const kind = usagePanel.kind;
         const title =
           kind === 'turn'
             ? t('usage.panelTurn')
@@ -6327,9 +6599,7 @@ window.__ModuleLoader__.load({
           );
         };
         if (kind === 'session' && threadStats !== null) {
-          summary = t('stats.summary')
-            .replace('{rounds}', String(threadStats.rounds))
-            .replace('{messages}', String(threadStats.messages));
+          summary = countLabel('stats.rounds', threadStats.rounds) + ' · ' + countLabel('stats.messages', threadStats.messages);
           body = renderRows([
             [
               t('stats.modelTime'),
@@ -6362,9 +6632,11 @@ window.__ModuleLoader__.load({
             [t('usage.cacheRead'), formatExact(threadStats.cacheRead)],
             [t('usage.output'), formatExact(threadStats.output)],
           ]);
-        } else if (kind === 'turn' && activeUsage !== null) {
-          const totals = activeUsage.totals;
-          const rows = [
+        } else if (kind === 'turn') {
+          const message = activeThread?.messages.find((item) => item.id === usagePanel.messageId);
+          const totals = usageTotals(message?.usage);
+          if (!totals) return null;
+          body = renderRows([
             [t('usage.uncached'), formatTokenCount(totals.uncached)],
             [t('usage.cacheRead'), formatTokenCount(totals.cacheRead)],
             [t('usage.cacheWrite'), formatTokenCount(totals.cacheWrite)],
@@ -6375,19 +6647,7 @@ window.__ModuleLoader__.load({
             ],
             [t('usage.cacheHit'), totals.cacheHit === null ? '—' : totals.cacheHit + '%'],
             [t('usage.total'), formatTokenCount(totals.input + totals.output)],
-          ];
-          body = h(
-            'dl',
-            { className: 'cd-usage-rows' },
-            rows.map(function (row, index) {
-              return h(
-                'div',
-                { key: index, className: 'cd-usage-row' },
-                h('dt', null, row[0]),
-                h('dd', null, row[1]),
-              );
-            }),
-          );
+          ]);
         } else if (kind === 'context' && occupancy !== null) {
           const breakdown = activeUsage === null ? null : activeUsage.context;
           const parts =
@@ -6535,6 +6795,10 @@ window.__ModuleLoader__.load({
               );
             }
             const streaming = pending && last && last.id === message.id;
+            const historical = message !== last;
+            const retry = function () {
+              regenerate(message.id);
+            };
             const waiting = streaming && message.text === '' && !message.reasoning && !message.search;
             const turnUsage = usageTotals(message.usage);
             return h(
@@ -6581,9 +6845,9 @@ window.__ModuleLoader__.load({
                           {
                             type: 'button',
                             className: 'cd-retry',
-                            onClick: regenerate,
+                            onClick: retry,
                           },
-                          t('action.retry'),
+                          t(historical ? 'action.retryFork' : 'action.retry'),
                         ),
                   )
                 : null,
@@ -6604,7 +6868,7 @@ window.__ModuleLoader__.load({
                           ? ' · ' + t('usage.reasoning') + ' ' + formatTokenCount(turnUsage.reasoning)
                           : ''),
                       onClick: function () {
-                        setUsagePanel('turn');
+                        setUsagePanel({ kind: 'turn', messageId: message.id });
                       },
                     },
                     '↑ ' + formatTokenCount(turnUsage.input) + ' · ↓ ' + formatTokenCount(turnUsage.output),
@@ -6618,9 +6882,10 @@ window.__ModuleLoader__.load({
                       {
                         type: 'button',
                         className: 'cd-act',
-                        title: t('action.regenerate'),
-                        'aria-label': t('action.regenerate'),
-                        onClick: regenerate,
+                        title: t(historical ? 'action.regenerateFork' : 'action.regenerate'),
+                        'aria-label': t(historical ? 'action.regenerateFork' : 'action.regenerate'),
+                        disabled: pending,
+                        onClick: retry,
                       },
                       h(Icon, { name: 'refresh', size: 16 }),
                     ),
@@ -6856,7 +7121,8 @@ window.__ModuleLoader__.load({
                 onRemoveFile: removeFile,
                 onVoice: toggleVoice,
                 recording: recording,
-                transcribing: transcribing,
+                inputBusy: inputBusy,
+                voiceBusy: voicePhase !== null && !recording,
               }),
             ),
             transcribing || !statsEmpty
@@ -6949,26 +7215,95 @@ window.__ModuleLoader__.load({
       );
     }
 
-    /** Fold attached file text into the one user turn the model receives. */
-    async function composeMessageText(message) {
-      const text = typeof message.text === 'string' ? message.text : '';
-      const parts = [];
-      if (message.images && message.images.length > 0) {
-        parts.push('【图片】' + message.images.map(function (image) { return image.name; }).join('、'));
-      }
-      for (const file of Array.isArray(message.files) ? message.files : []) {
-        let content = typeof file.text === 'string' ? file.text : '';
-        if (content === '' && typeof file.fileId === 'string') {
-          const stored = await getStoredFileText(file.fileId);
-          if (typeof stored === 'string') content = stored;
+    /** Network chunks can split a UTF-8 character or end without a trailing LF. */
+    async function* readChatFrames(body, signal) {
+      const reader = body.getReader();
+      const decoder = new TextDecoder();
+      let buffered = '';
+      try {
+        while (!signal.aborted) {
+          const step = await reader.read();
+          if (signal.aborted) return;
+          buffered += step.done ? decoder.decode() + '\n' : decoder.decode(step.value, { stream: true });
+          const lines = buffered.split('\n');
+          buffered = lines.pop();
+          for (const line of lines) {
+            if (signal.aborted) return;
+            if (line.trim() === '') continue;
+            const frame = JSON.parse(line);
+            if (frame && typeof frame.type === 'string') yield frame;
+          }
+          if (step.done) return;
         }
-        if (content.length > REQUEST_TEXT_LIMIT) {
-          content = content.slice(0, REQUEST_TEXT_LIMIT) + '\n…（已截断，完整文件保留在本地）';
-        }
-        parts.push(content === '' ? `【附件：${file.name}】（内容保存在本地）` : `【附件：${file.name}】\n${content}\n【附件结束】`);
+      } finally {
+        reader.releaseLock?.();
       }
-      if (text !== '') parts.push(text);
-      return parts.join('\n\n');
+    }
+
+    /** Stop on a code-point boundary and account for both UTF-8 and JSON escapes. */
+    function filePrefix(content, budget) {
+      let end = 0;
+      let bytes = 0;
+      let encoded = 0;
+      for (const char of content) {
+        const code = char.codePointAt(0);
+        const width = code < 128 ? 1 : code < 2048 ? 2 : code < 65536 ? 3 : 4;
+        let cost = width;
+        if (code === 34 || code === 92) cost = 2; // escaped double quote or backslash
+        else if (code < 32) cost = code === 8 || code === 9 || code === 10 || code === 12 || code === 13 ? 2 : 6;
+        else if (code >= 0xd800 && code <= 0xdfff) cost = 6; // unpaired surrogate
+        if (bytes + width > REQUEST_TEXT_LIMIT || encoded + cost > budget) break;
+        end += char.length;
+        bytes += width;
+        encoded += cost;
+      }
+      return { text: content.slice(0, end), encoded, truncated: end < content.length };
+    }
+
+    /** Reserve all messages and file labels before sharing the remaining bytes among bodies. */
+    async function composeChatBody(history, options, signal) {
+      const notice = '\n…（已截断，完整文件保留在本地）';
+      const slots = [];
+      const turns = history.map(function (message) {
+        const parts = [];
+        if (message.images?.length) parts.push('【图片】' + message.images.map((image) => image.name).join('、'));
+        for (const file of message.files || []) {
+          const label = '【附件：' + file.name + '】';
+          const format = (text) => label + '\n' + text + '\n【附件结束】';
+          slots.push({ parts, index: parts.length, file, label, format });
+          parts.push(format(notice));
+        }
+        if (message.text) parts.push(message.text);
+        return { role: message.role, parts };
+      });
+      const serialize = () => JSON.stringify({
+        ...options,
+        messages: turns.map((turn) => ({ role: turn.role, text: turn.parts.join('\n\n') })),
+      });
+      const base = serialize();
+      let available = REQUEST_BODY_LIMIT - new TextEncoder().encode(base).length;
+      if (available < 0) return null;
+      if (!slots.length) return { body: base, truncated: false };
+
+      // Give small files their full share first. Read one body at a time so
+      // many large attachments never have to coexist in request memory.
+      const size = (slot) => slot.file.size ?? slot.file.text?.length ?? 0;
+      slots.sort((left, right) => size(left) - size(right));
+      let truncated = false;
+      for (let i = 0; i < slots.length; i += 1) {
+        if (signal.aborted) return null;
+        const { parts, index, file, label, format } = slots[i];
+        const content = file.text || (file.fileId ? await getStoredFileText(file.fileId) : '');
+        if (!content) {
+          parts[index] = label + (content === null ? '（内容不可用）' : '（无文本内容）');
+          continue;
+        }
+        const prefix = filePrefix(content, Math.floor(available / (slots.length - i)));
+        available -= prefix.encoded;
+        truncated ||= prefix.truncated;
+        parts[index] = format(prefix.text + (prefix.truncated ? notice : ''));
+      }
+      return { body: serialize(), truncated };
     }
 
     /* -------------------------------------------------------------------- css */
@@ -7056,7 +7391,6 @@ window.__ModuleLoader__.load({
 .cd-main{position:relative;box-sizing:border-box;display:flex;flex:1;flex-direction:column;min-width:0;min-height:0}
 .cd-header{box-sizing:border-box;display:flex;flex-shrink:0;align-items:center;height:60px;padding:12px 150px 0 10px;background:var(--dsw-alias-bg-base)}
 .cd-header-pill{padding-right:188px}
-@media (max-width:767px){.cd-header-pill{padding-left:64px}}
 .cd-header-title{max-width:480px;overflow:hidden;padding:8px 12px;border:none;border-radius:10px;background:transparent;font:500 14px/22px var(--dsw-font-family);color:var(--dsw-alias-label-primary);white-space:nowrap;text-overflow:ellipsis;cursor:pointer;text-align:left}
 .cd-header-title:hover{background:var(--dsw-alias-interactive-bg-hover)}
 .cd-header-spacer{flex:1;min-width:0}
@@ -7144,23 +7478,25 @@ window.__ModuleLoader__.load({
 .cd-composer-home{box-shadow:0 4px 12px rgba(0,0,0,.02),0 2px 2px rgba(72,104,178,.01),0 30px 60px rgba(72,104,178,.03)}
 .cd-composer-session{box-shadow:0 4px 10px rgba(0,0,0,.02),0 2px 4px rgba(0,0,0,.04)}
 [data-ds-dark-theme] .cd-composer-home{box-shadow:none}
-.cd-files{display:flex;flex-wrap:wrap;gap:8px;padding:12px 12px 0}
+.cd-files{display:flex;flex-wrap:wrap;gap:8px;max-height:min(160px,25vh);overflow-y:auto;overscroll-behavior:contain;padding:12px 12px 0}
 .cd-chip{display:inline-flex;align-items:center;gap:6px;max-width:100%;height:28px;padding:0 6px 0 8px;border:1px solid var(--dsw-alias-border-l2);border-radius:9px;background:var(--dsw-alias-bg-layer-3);color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px}
 .cd-chip-static{padding-right:8px}
 .cd-chip-name{max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cd-chip-missing{border-color:var(--dsw-alias-state-error-primary);color:var(--dsw-alias-state-error-primary)}
+.cd-file-warning{padding:6px 12px 0;color:var(--dsw-alias-state-error-primary);font-size:12px;line-height:18px}
 .cd-chip-x{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;padding:0;border:none;border-radius:50%;background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer}
 .cd-chip-x:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
 .cd-ta-wrap{position:relative;width:100%}
 .cd-ta{box-sizing:border-box;display:block;width:100%;min-height:60px;max-height:336px;margin:0;padding:12px 12px 0 16px;border:none;outline:none;background:transparent;color:var(--dsw-alias-label-primary);caret-color:var(--dsw-alias-brand-text);font:inherit;line-height:inherit;resize:none;overflow-y:auto;overscroll-behavior:contain;word-break:break-word;white-space:pre-wrap}
 .cd-ta::placeholder{color:var(--dsw-alias-label-caption);user-select:none}
 .cd-fn-row{display:flex;align-items:center;gap:8px;margin-top:4px;padding:12px}
-.cd-toggles{display:flex;flex:1;align-items:center;gap:10px;min-width:0}
+.cd-toggles{display:flex;flex:0 0 auto;align-items:center;gap:10px}
 .cd-toggle{display:inline-flex;flex-shrink:0;align-items:center;justify-content:center;width:44px;height:34px;padding:0;border:1px solid var(--dsw-alias-border-l2);border-radius:18px;background-color:transparent;color:var(--dsw-alias-label-primary);font-family:inherit;font-size:13px;font-weight:500;line-height:20px;white-space:nowrap;cursor:pointer;user-select:none;transition:border-color .2s,background-color .2s}
 .cd-toggle:hover{background-color:var(--dsw-alias-interactive-bg-hover)}
 .cd-toggle-on{background-color:var(--dsw-alias-button-ghost-active-fill);border-color:var(--dsw-alias-button-ghost-active-border);color:var(--dsw-alias-brand-text)}
 .cd-toggle-on:hover{background-color:var(--dsw-alias-button-ghost-active-hover)}
 .cd-toggle:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
-.cd-right{display:flex;flex-shrink:0;align-items:center;gap:4px;margin-left:auto}
+.cd-right{display:flex;min-width:0;align-items:center;gap:4px;margin-left:auto}
 .cd-file-input{display:none}
 .cd-send{display:flex;flex-shrink:0;align-items:center;justify-content:center;width:34px;height:34px;margin-left:6px;padding:0;border:none;border-radius:50%;background:var(--dsw-alias-button-primary-fill);color:var(--dsw-static-neutral-bluish-00,#fff);cursor:pointer;transition:background-color .2s}
 .cd-send:hover:not(:disabled){background:var(--dsw-alias-button-primary-hover)}
@@ -7214,7 +7550,7 @@ body[data-ds-dark-theme] .cd-send:disabled{opacity:.55}
 .cd-tab:hover{background:var(--dsw-alias-interactive-bg-hover)}
 .cd-tab-on{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
 .cd-tab:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
-.cd-panes{overflow:hidden;touch-action:pan-y}
+.cd-panes{overflow:clip;touch-action:pan-y}
 .cd-track{display:flex;width:200%;transition:transform .24s linear;will-change:transform}
 .cd-pane-slot{flex:0 0 50%;width:50%;min-width:0}
 .cd-pane{display:flex;flex-direction:column}
@@ -7292,6 +7628,17 @@ mark.cd-mark{padding:0 1px;border-radius:3px;background:color-mix(in srgb,var(--
 .cd-model-chip{box-sizing:border-box;display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:210px;height:28px;padding:0 8px;border:1px solid var(--dsw-alias-border-l2);border-radius:9px;background:transparent;color:var(--dsw-alias-label-secondary);font:12px/16px var(--dsw-font-family);cursor:pointer}
 .cd-model-chip:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
 .cd-model-chip-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cd-model-chip svg{flex-shrink:0}
+/* Keep the controls tappable and let only the model name shrink. */
+@media (max-width:439px){
+  .cd-fn-row{gap:6px;padding:8px}
+  .cd-toggles{gap:4px}
+  .cd-toggle{width:34px}
+  .cd-right{gap:2px}
+  .cd-send{margin-left:2px}
+  .cd-model-chip{gap:2px;padding:0 5px}
+}
+@media (max-height:600px){.cd-ta{max-height:30vh}.cd-files{max-height:20vh}}
 .cd-model-layer{position:absolute;inset:0;z-index:30;pointer-events:none}
 .cd-model-mask{position:fixed;inset:0;pointer-events:auto}
 .cd-model-menu{position:absolute;left:10px;bottom:calc(100% - 4px);z-index:31;box-sizing:border-box;display:flex;flex-direction:column;width:250px;max-height:min(420px,72vh);overflow-y:auto;padding:5px;border:1px solid var(--dsw-alias-border-l2);border-radius:14px;background:var(--dsw-alias-bg-overlay,var(--dsw-alias-bg-layer-2));box-shadow:0 16px 40px rgba(0,0,0,.28);pointer-events:auto}

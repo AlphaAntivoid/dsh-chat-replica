@@ -202,7 +202,8 @@ function renderTree(node, pathKey) {
   dom.element = element;
   dom.className = typeof node.props.className === 'string' ? node.props.className : '';
   element.dom = dom;
-  if (node.props.ref) node.props.ref.current = dom;
+  if (typeof node.props.ref === 'function') node.props.ref(dom);
+  else if (node.props.ref) node.props.ref.current = dom;
   return element;
 }
 
@@ -369,7 +370,10 @@ function mount(storageSeed, options) {
     addEventListener(name, handler) {
       windowListeners.set(name, (windowListeners.get(name) || []).concat([handler]));
     },
-    removeEventListener() {},
+    removeEventListener(name, handler) {
+      windowListeners.set(name, (windowListeners.get(name) || []).filter((item) => item !== handler));
+    },
+    AudioContext: options?.AudioContext,
   };
   const sandbox = {
     window,
@@ -388,11 +392,14 @@ function mount(storageSeed, options) {
     TextDecoder,
     TextEncoder,
     URL,
-    navigator: {},
+    navigator: options?.navigator || {},
+    indexedDB: options?.indexedDB,
+    Date: options?.Date || Date,
   };
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
-  vm.runInContext(SOURCE, sandbox, { filename: FILE });
+  // Match module execution, including errors for accidentally undeclared variables.
+  vm.runInContext("'use strict';\n" + SOURCE, sandbox, { filename: FILE });
   if (!captured) throw new Error('module loader was never called');
 
   const plugin = captured.factory((id) => {
@@ -424,6 +431,7 @@ function mount(storageSeed, options) {
 
   return {
     registered,
+    locale: options?.locale ? { getSnapshot: () => ({ active: options.locale }), subscribe: () => () => {} } : null,
     storage,
     timerDelays,
     /** Dispatch a window-level event, e.g. the Ctrl+F / Escape listeners. */
@@ -439,7 +447,7 @@ function renderPanel(session) {
   renderRoot = {
     element: React.createElement(ChatReplica, {
       getTheme: () => null,
-      getLocale: () => null,
+      getLocale: () => session.locale,
       getWorkspace: () => null,
     }),
   };
@@ -496,6 +504,35 @@ function storedThreads(storage) {
 }
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+function sendText(text) {
+  byClass(rerender(), 'cd-ta')[0].props.onChange({ target: { value: text } });
+  click(byClass(rerender(), 'cd-send')[0]);
+}
+
+function savedSession(session) {
+  session.emitWindow('pagehide', {});
+  return storedThreads(session.storage).find((item) => item.id === session.storage.get('deepseek-chat-ui.active.v1'));
+}
+
+/** Feed real UTF-8 chunks through the client reader, without a model or network. */
+function streamResponse(...chunks) {
+  const stream = new ReadableStream({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+      controller.close();
+    },
+  });
+  return { ok: true, body: stream };
+}
+
+function chatFetch(chat) {
+  return async (url, init) => {
+    if (url === '/chat-replica/chat') return chat(JSON.parse(init.body), init.signal);
+    return { ok: true, json: async () => ({}) };
+  };
+}
 
 /** Build a minimal stored-entry ZIP so the official-export importer can be tested. */
 function makeStoredZip(entries) {
@@ -550,7 +587,602 @@ function makeStoredZip(entries) {
   return total.buffer;
 }
 
+async function testTurns() {
+  // A multibyte character can straddle packets. The final line need not end in LF.
+  {
+    const speech = [];
+    const data = Buffer.from('{"type":"reasoning","text":"分析"}\r\n{"type":"text","text":"你好"}\n');
+    const split = data.indexOf('你') + 1;
+    const session = mount({ 'deepseek-chat-ui.tts.v1': '{"auto":true}' }, {
+      AudioContext: class {
+        currentTime = 0;
+        createBuffer() { return { duration: 1 / 24000, copyToChannel() {} }; }
+        createBufferSource() { return { connect() {}, start() {} }; }
+        close() { this.state = 'closed'; }
+      },
+      fetch: async (url, init) => {
+        if (url === '/chat-replica/tts') {
+          speech.push(JSON.parse(init.body).text);
+          return streamResponse(Uint8Array.of(0, 0));
+        }
+        if (url === '/chat-replica/chat') {
+          return streamResponse(data.subarray(0, split), data.subarray(split),
+            '{"type":"text","text":"！"}\n{"type":"usage","usage":{"outputTokens":3}}\n{"type":"done"}');
+        }
+        return { ok: true, json: async () => ({}) };
+      },
+    });
+    renderPanel(session);
+    sendText('请回答');
+    await settle();
+    const answer = savedSession(session).messages.at(-1);
+    assert(!answer.error, 'a successful stream never produces an error: ' + answer.error);
+    assert(answer.text === '你好！' && answer.reasoning === '分析', 'split UTF-8 and reasoning are preserved');
+    assert(answer.usage.outputTokens === 3, 'the usage frame survives');
+    assert(speech.length === 1 && speech[0] === '你好！', 'auto-read speaks exactly the completed answer');
+    assert(!byClass(rerender(), 'cd-toast').length, 'a valid read-aloud response does not produce an error toast');
+    unmount();
+  }
+
+  {
+    const session = mount({}, {
+      fetch: chatFetch(() => streamResponse('{"type":"text","text":"部分内容"}\n{"type":"error","message":"连接中断"}')),
+    });
+    renderPanel(session);
+    sendText('出错');
+    await settle();
+    const answer = savedSession(session).messages.at(-1);
+    assert(answer.text === '部分内容' && answer.error === '连接中断', 'a final error without LF keeps partial text');
+    assert(byClass(rerender(), 'cd-retry').length === 1, 'an interrupted turn can be retried');
+    unmount();
+  }
+
+  {
+    const calls = [];
+    const session = mount({}, {
+      fetch: chatFetch((payload, signal) => new Promise((resolve) => calls.push({ resolve, signal }))),
+    });
+    renderPanel(session);
+    sendText('旧请求');
+    await settle();
+    click(byClass(rerender(), 'cd-send')[0]);
+    sendText('新请求');
+    await settle();
+    assert(calls.length === 2 && calls[0].signal.aborted, 'stop allows a new request before the old fetch settles');
+    calls[0].resolve(streamResponse('{"type":"text","text":"过期响应"}\n{"type":"done"}\n'));
+    await settle();
+    const messages = savedSession(session).messages;
+    assert(messages[1].stopped && !messages[1].text, 'late data does not revive an aborted answer');
+    assert(byClass(rerender(), 'cd-send')[0].props.title === '停止生成', 'late cleanup keeps the new stop button');
+    click(byClass(rerender(), 'cd-send')[0]);
+    assert(calls[1].signal.aborted, 'stop still reaches the current request');
+    calls[1].resolve(streamResponse());
+    await settle();
+    unmount();
+  }
+  console.log('PASS: streaming, auto-read, error frames and rapid stop/resend');
+
+  {
+    const session = mount({}, {
+      fetch: chatFetch(() => ({ ok: false, status: 503, json: async () => ({ error: 'model-unavailable' }) })),
+    });
+    renderPanel(session);
+    sendText('尚未配置模型');
+    await settle();
+    assert(textOf(byClass(rerender(), 'cd-error')[0]).includes('选择可用模型'), 'missing models prompt a concrete next step');
+    unmount();
+  }
+
+  // An earlier answer has its own usage and prompt. Retrying it must not cut
+  // later questions out of the original conversation.
+  for (const failed of [false, true]) {
+    const requests = [];
+    const source = {
+      id: 'original', title: '多轮测试', updatedAt: 1700000000000, pinnedAt: 1700000000000,
+      messages: [
+        { id: 'q1', role: 'user', text: '第一问' },
+        { id: 'a1', role: 'assistant', text: '第一答', usage: { inputTokens: 123, outputTokens: 45 },
+          ...(failed ? { error: '中断' } : {}) },
+        { id: 'q2', role: 'user', text: '第二问' },
+        { id: 'a2', role: 'assistant', text: '第二答', usage: { inputTokens: 720, outputTokens: 78 } },
+      ],
+    };
+    const session = mount({
+      'deepseek-chat-ui.threads.v1': JSON.stringify([source]),
+      'deepseek-chat-ui.active.v1': source.id,
+      'deepseek-chat-ui.context-window.v1': '1000',
+    }, {
+      fetch: chatFetch((payload) => {
+        requests.push(payload);
+        return streamResponse('{"type":"text","text":"新版回答"}\n{"type":"done"}\n');
+      }),
+    });
+    let tree = renderPanel(session);
+    click(byClass(tree, 'cd-turn-usage')[0]);
+    const panel = textOf(byClass(rerender(), 'cd-usage-panel')[0]);
+    assert(panel.includes('123') && panel.includes('45') && !panel.includes('720'), 'the clicked turn owns its panel: ' + panel);
+    session.emitWindow('keydown', { key: 'Escape' });
+    tree = rerender();
+    assert(byClass(tree, 'cd-meter')[0]?.props.title?.includes('80%'), 'context still follows the latest turn');
+    const first = byClass(tree, 'cd-assistant')[0];
+    click(failed ? byClass(first, 'cd-retry')[0] : byClass(first, 'cd-act').at(-1));
+    await settle();
+    const fork = savedSession(session);
+    assert(requests.length === 1 && requests[0].messages.length === 1 && requests[0].query === '第一问',
+      'retry sends only the history leading to this answer');
+    assert(fork.id !== source.id && !fork.pinnedAt && fork.messages.length === 2, 'a historical retry makes an unpinned fork');
+    assert(fork.messages[1].text === '新版回答', 'the new answer arrives in the fork');
+    const original = storedThreads(session.storage).find((item) => item.id === source.id);
+    assert(JSON.stringify(original) === JSON.stringify(source), 'all later turns remain intact in the source');
+    click(byClass(byClass(rerender(), 'cd-assistant')[0], 'cd-act').at(-1));
+    await settle();
+    assert(savedSession(session).id === fork.id && storedThreads(session.storage).length === 2,
+      'regenerating the latest answer keeps the conversation');
+    unmount();
+  }
+  console.log('PASS: per-turn usage, historical regenerate/retry and latest-answer regeneration');
+
+  {
+    let feed;
+    const session = mount({}, {
+      fetch: chatFetch(() => ({ ok: true, body: new ReadableStream({ start(c) { feed = c; } }) })),
+    });
+    renderPanel(session);
+    sendText('长回答');
+    await settle();
+    const body = byClass(rerender(), 'cd-body')[0];
+    Object.assign(body.dom, { scrollHeight: 2000, clientHeight: 500, scrollTop: 300 });
+    body.props.onScroll({ currentTarget: body.dom });
+    feed.enqueue(Buffer.from('{"type":"text","text":"正文"}\n'));
+    await settle();
+    assert(body.dom.scrollTop === 300, 'a new token does not pull the reader away from an earlier message');
+    assert(hasClass(byClass(rerender(), 'cd-jump')[0], 'cd-jump-on'), 'jump to bottom remains available');
+    click(byClass(rerender(), 'cd-jump')[0]);
+    body.dom.scrollHeight += 60;
+    feed.enqueue(Buffer.from('{"type":"text","text":"继续"}\n'));
+    await settle();
+    assert(body.dom.scrollTop >= 1560, 'jump to bottom resumes following the stream');
+    feed.close();
+    await settle();
+    const partial = savedSession(session).messages.at(-1);
+    assert(partial.text === '正文继续' && partial.error?.includes('中断'), 'EOF before done preserves and marks partial output');
+    unmount();
+  }
+  console.log('PASS: reading earlier messages during a stream and detecting unexpected EOF');
+  {
+    const session = mount({}, { locale: 'en-US' });
+    click(byClass(renderPanel(session), 'cd-item')[0]);
+    const rounds = byClass(rerender(), 'cd-stats-btn')[0];
+    assert(textOf(rounds) === '1 round', 'the English counter uses the singular for one round');
+    click(rounds);
+    assert(textOf(byClass(rerender(), 'cd-usage-summary')[0]) === '1 round · 2 messages',
+      'the English details use the same round count as the status bar');
+    unmount();
+  }
+}
+
+function pickFiles(files) {
+  byClass(rerender(), 'cd-file-input')[0].props.onChange({ target: { files, value: '' } });
+}
+
+async function testDrafts() {
+  const calls = [];
+  const session = mount({}, {
+    fetch: chatFetch((payload) => {
+      calls.push(payload);
+      return streamResponse('{"type":"text","text":"好"}\n{"type":"done"}\n');
+    }),
+  });
+  renderPanel(session);
+  const select = (index) => click(byClass(rerender(), 'cd-item')[index]);
+  const textFile = (name, text) => ({ name, type: 'text/plain', size: 10, text });
+  const chipNames = () => byClass(byClass(rerender(), 'cd-composer')[0], 'cd-chip-name').map(textOf);
+  const composition = { key: 'Enter', nativeEvent: { keyCode: 229 }, preventDefault() {} };
+  byClass(rerender(), 'cd-ta')[0].props.onChange({ target: { value: '拼音选词' } });
+  byClass(rerender(), 'cd-ta')[0].props.onKeyDown(composition);
+  byClass(rerender(), 'cd-filter-input')[0].props.onKeyDown({ ...composition, nativeEvent: { isComposing: true } });
+  await settle();
+  assert(!calls.length && byClass(rerender(), 'cd-ta')[0].props.value === '拼音选词',
+    'confirming IME input neither sends the draft nor selects a conversation');
+  select(0);
+  let finishRead;
+  pickFiles([textFile('慢文件.txt', () => new Promise((resolve) => { finishRead = resolve; }))]);
+  byClass(rerender(), 'cd-ta')[0].props.onChange({ target: { value: '问题 A' } });
+  const enter = () => byClass(rerender(), 'cd-ta')[0].props.onKeyDown({ key: 'Enter', preventDefault() {} });
+  enter();
+  await settle();
+  assert(!calls.length && byClass(rerender(), 'cd-send')[0].props.disabled,
+    'neither Enter nor the send button can omit a file still being read');
+  select(1);
+  finishRead('仅属于 A');
+  await settle();
+  assert(chipNames().length === 0, 'a slow attachment never lands in the next conversation');
+  sendText('问题 B');
+  await settle();
+  assert(!JSON.stringify(calls[0]).includes('仅属于 A'), 'the second request excludes the first attachment');
+  click(byClass(rerender(), 'cd-item').find((item) => textOf(item).includes('防抖函数')));
+  assert(chipNames().join() === '慢文件.txt', 'switching back restores the attachment');
+  enter();
+  await settle();
+  assert(calls[1].messages.at(-1).text.includes('仅属于 A'), 'the original draft sends its file');
+  assert(!chipNames().length, 'sending clears that draft');
+
+  let completeCancelled;
+  pickFiles([textFile('不发送.txt', () => new Promise((resolve) => { completeCancelled = resolve; }))]);
+  click(byClass(byClass(rerender(), 'cd-composer')[0], 'cd-chip-x')[0]);
+  completeCancelled('已取消');
+  await settle();
+  assert(!chipNames().length, 'removing a pending file cannot resurrect its chip');
+  pickFiles([textFile('可撤销.txt', async () => '保留')]);
+  await settle();
+  click(byClass(rerender(), 'cd-item-menu')[0]);
+  click(menuItems(rerender())[5]);
+  click(byClass(rerender(), 'cd-confirm-pill-danger')[0]);
+  assert(!chipNames().length, 'deletion does not transfer draft attachments to a new chat');
+  click(byClass(rerender(), 'cd-undo-btn')[0]);
+  assert(chipNames().join() === '可撤销.txt', 'undo restores the deleted attachment draft');
+  click(byClass(byClass(rerender(), 'cd-composer')[0], 'cd-chip-x')[0]);
+
+  let reads = 0;
+  const files = Array.from({ length: 51 }, (_, i) => textFile(i + '.txt', async () => { reads++; return 'ok'; }));
+  pickFiles(files.slice(0, 30));
+  pickFiles(files.slice(30));
+  await settle();
+  assert(reads === 50 && chipNames().length === 50, 'concurrent selections reserve slots before reading file bodies');
+  assert(chipNames().every((name, i) => name === i + '.txt'), 'mixed read speeds preserve selection order');
+  assert(textOf(byClass(rerender(), 'cd-toast')[0]).includes('50'), 'the file limit is visible');
+  unmount();
+  console.log('PASS: draft attachments, pending reads, selection order and the 50-file limit');
+}
+
+/** Keep the backing stores alive across fresh client instances, like a desktop restart. */
+async function testDraftReload() {
+  const stores = { files: new Map(), images: new Map() };
+  const request = (result) => {
+    const pending = { result };
+    queueMicrotask(() => pending.onsuccess());
+    return pending;
+  };
+  const indexedDB = {
+    open: () => request({
+      transaction(name) {
+        const store = stores[name];
+        const tx = {
+          objectStore: () => ({
+            put(value, key) { store.set(key, value); queueMicrotask(() => tx.oncomplete()); },
+            count: (key) => request(Number(store.has(key))),
+            get: (key) => request(store.get(key)),
+          }),
+        };
+        return tx;
+      },
+    }),
+  };
+  const calls = [];
+  const options = {
+    indexedDB,
+    fetch: chatFetch((payload) => {
+      calls.push(payload);
+      return streamResponse('{"type":"text","text":"ok"}\n{"type":"done"}\n');
+    }),
+  };
+  const start = (seed) => {
+    const session = mount(seed, options);
+    renderPanel(session);
+    return session;
+  };
+  const names = () => byClass(byClass(rerender(), 'cd-composer')[0], 'cd-chip-name').map(textOf);
+  const disabled = () => byClass(rerender(), 'cd-send')[0].props.disabled;
+  const input = () => byClass(rerender(), 'cd-ta')[0];
+  const key = 'deepseek-chat-ui.draft-files.v1';
+  const first = start();
+  pickFiles([{ name: '新问题.txt', type: 'text/plain', text: async () => 'new-draft-only' }]);
+  await settle();
+  click(byClass(rerender(), 'cd-item')[0]);
+  input().props.onChange({ target: { value: '读附件' } });
+  pickFiles([
+    { name: '资料.txt', type: 'text/plain', text: async () => 'only-in-indexeddb' },
+    Object.assign(new Blob(['pixels'], { type: 'image/png' }), { name: '样例.png' }),
+  ]);
+  await settle();
+  first.emitWindow('pagehide', {});
+  const saved = snapshot(first);
+  unmount();
+  const second = start(saved);
+  assert(names().length === 2 && disabled(), 'restored attachments are visible and gated while their keys are checked');
+  await settle();
+  assert(names().join() === '资料.txt,样例.png' && input().props.value === '读附件' && !disabled(),
+    'a cold start restores the active draft, attachment order and ready state');
+  assert(!JSON.stringify(saved).includes('only-in-indexeddb') && JSON.parse(saved[key]).length === 3,
+    'draft storage contains small references for both drafts, never attachment bodies');
+  click(byClass(rerender(), 'cd-send')[0]);
+  await settle();
+  const sent = calls[0].messages.at(-1).text;
+  assert(sent.includes('only-in-indexeddb') && sent.includes('样例.png') && !sent.includes('new-draft-only'),
+    'a restored draft sends the correct file content and image label');
+  unmount();
+  assert(JSON.parse(second.storage.get(key)).length === 1, 'sending clears only the submitted draft references');
+  const other = snapshot(second);
+  delete other['deepseek-chat-ui.active.v1'];
+  const third = start(other);
+  await settle();
+  assert(names().join() === '新问题.txt' && !disabled(), 'an attachment-only new-chat draft survives reload');
+  unmount();
+
+  stores.files.clear();
+  const missing = start(snapshot(third));
+  await settle();
+  assert(disabled() && names().some((name) => name.includes('失效')), 'lost local content keeps a visible, blocked chip');
+  input().props.onChange({ target: { value: '仍在编辑中' } });
+  input().props.onKeyDown({ key: 'Enter', preventDefault() {} });
+  await settle();
+  assert(calls.length === 1 && disabled(), 'Enter cannot silently send a message without its restored attachment');
+  click(byClass(rerender(), 'cd-chip-x')[0]);
+  assert(!disabled(), 'removing an unavailable attachment re-enables the remaining draft');
+  unmount();
+  assert(!missing.storage.has(key), 'removing the last attachment clears the saved references on unmount');
+
+  const mixed = start(saved);
+  await settle();
+  assert(names()[0].includes('失效') && names()[1] === '样例.png', 'a missing file is reachable alongside a usable thumbnail');
+  unmount();
+  const removed = start(saved);
+  click(byClass(rerender(), 'cd-chip-x')[0]);
+  await settle();
+  assert(names().join() === '样例.png' && !disabled(), 'late availability checks never restore a removed chip');
+  unmount();
+  assert(!removed.storage.get(key).includes('资料.txt'), 'the removed chip stays removed across restarts');
+
+  const interrupted = start();
+  pickFiles([{ name: '读取中.txt', type: 'text/plain', text: () => new Promise(() => {}) }]);
+  unmount();
+  start(snapshot(interrupted));
+  await settle();
+  assert(names()[0]?.includes('失效') && disabled(), 'an interrupted read is removable after a restart instead of loading forever');
+  unmount();
+
+  const rows = JSON.parse(saved[key]);
+  const card = rows[0];
+  const malformed = start({ [key]: JSON.stringify([null, {}, { ...card, draftKey: 'removed' }, card, card]) });
+  unmount();
+  assert(JSON.parse(malformed.storage.get(key)).length === 1, 'invalid, duplicate and orphaned attachment references are discarded');
+  console.log('PASS: draft text, files and images across restart, missing storage and interrupted reads');
+}
+
+function testSettingsKeyboard() {
+  const session = mount();
+  click(byClass(renderPanel(session), 'cd-settings')[0]);
+  const tabs = () => byClass(rerender(), 'cd-tab');
+  const panes = () => byClass(rerender(), 'cd-pane-slot');
+  const escape = () => emitDocument('keydown', { key: 'Escape', preventDefault() {} });
+  for (const index of [1, 0]) {
+    const trigger = byClass(rerender(), 'cd-select')[index];
+    click(trigger);
+    assert(byClass(rerender(), 'cd-select-menu').length === 1, 'settings option list opens');
+    escape();
+    assert(byClass(rerender(), 'cd-sheet').length === 1 && !byClass(rerender(), 'cd-select-menu').length,
+      'Escape closes the topmost list without closing settings');
+    assert(trigger.dom.focused, 'focus returns to the list trigger');
+  }
+  assert(tabs()[0].props.tabIndex === 0 && tabs()[1].props.tabIndex === -1, 'only the selected settings tab is tabbable');
+  assert(panes()[1].dom.inert && panes()[1].props['aria-hidden'] === 'true', 'the off-screen data controls are inert');
+  const press = (i, key) => tabs()[i].props.onKeyDown({ key, preventDefault() {} });
+  press(0, 'ArrowRight');
+  assert(tabs()[1].dom.focused && tabs()[1].props['aria-selected'] === 'true', 'Right moves focus and activates Data');
+  assert(panes()[0].dom.inert && !panes()[1].dom.inert && panes()[1].props['aria-labelledby'] === tabs()[1].props.id,
+    'the data tab exposes just its own panel');
+  assert(tabs()[1].props['aria-controls'] === panes()[1].props.id, 'the selected tab points at its panel');
+  press(1, 'Home');
+  assert(tabs()[0].props['aria-selected'] === 'true', 'Home returns to General');
+  press(0, 'End');
+  press(1, 'ArrowLeft');
+  assert(!panes()[0].dom.inert && panes()[1].dom.inert, 'Left restores the General controls');
+  escape();
+  assert(!byClass(rerender(), 'cd-sheet').length, 'a final Escape closes settings');
+  unmount();
+  console.log('PASS: settings keyboard tabs, hidden actions and nested Escape');
+}
+
+async function testReadAloud() {
+  const samples = [];
+  const calls = [];
+  let closed = 0;
+  class AudioContext {
+    currentTime = 0;
+    createBuffer(channels, frames, rate) {
+      return { duration: frames / rate, copyToChannel(data) { samples.push(...data); } };
+    }
+    createBufferSource() { return { connect() {}, start() {} }; }
+    close() { this.state = 'closed'; closed++; }
+  }
+  const chat = chatFetch(() => streamResponse('{"type":"text","text":"朗读测试"}\n{"type":"done"}\n'));
+  const session = mount({}, {
+    AudioContext,
+    fetch: (url, init) => url !== '/chat-replica/tts' ? chat(url, init)
+      : new Promise((resolve) => calls.push({ resolve, signal: init.signal })),
+  });
+  renderPanel(session);
+  sendText('语音检查');
+  await settle();
+  const action = (title) => byClass(rerender(), 'cd-act').find((button) => button.props.title === title);
+  click(action('朗读'));
+  calls[0].resolve({ ok: false, json: async () => ({ error: 'no-key', message: '没有可用的 DeepSeek API Key' }) });
+  await settle();
+  assert(textOf(byClass(rerender(), 'cd-toast')[0]).includes('API Key') && closed === 1,
+    'the Host error code selects the missing-key hint even with a localized message');
+  click(action('朗读'));
+  calls[1].resolve(streamResponse());
+  await settle();
+  assert(textOf(byClass(rerender(), 'cd-toast')[0]).includes('朗读失败') && closed === 2,
+    'an empty successful audio response reports a failure and releases the player');
+  click(action('朗读'));
+  click(action('停止朗读'));
+  click(action('朗读'));
+  calls[2].resolve({ ok: false, json: async () => ({ error: 'no-key' }) });
+  calls[3].resolve(streamResponse(Uint8Array.of(0), Uint8Array.of(128, 0), Uint8Array.of(64)));
+  await settle();
+  assert(samples.join() === '-1,0.5', 'split little-endian PCM samples keep their original values');
+  assert(calls[2].signal.aborted && !calls[3].signal.aborted && action('停止朗读'),
+    'an old cancelled read cannot stop the current one');
+  unmount();
+  assert(calls[3].signal.aborted && closed === 4, 'unmount stops outstanding speech and closes its audio context');
+  console.log('PASS: read-aloud errors, empty audio, split PCM and cancellation');
+}
+
+async function testVoice() {
+  let now = 1700000000000;
+  let finishAsr;
+  let stopped = 0;
+  let closed = 0;
+  const stream = { getTracks: () => [{ stop() { stopped++; } }] };
+  const node = { connect() {}, disconnect() {}, gain: {} };
+  const mediaDevices = { getUserMedia: async () => stream };
+  class AudioContext {
+    sampleRate = 16000;
+    createMediaStreamSource() { return node; }
+    createScriptProcessor() { return node; }
+    createGain() { return node; }
+    async close() { closed++; }
+  }
+  const session = mount({}, {
+    AudioContext,
+    Date: class extends Date { static now() { return now; } },
+    navigator: { mediaDevices },
+    fetch: async (url) => {
+      if (url.startsWith('/chat-replica/transcribe')) return new Promise((resolve) => { finishAsr = resolve; });
+      return { ok: true, json: async () => ({}) };
+    },
+  });
+  renderPanel(session);
+  const mic = () => collect(rerender(), (n) => n.props?.title === '语音输入')[0];
+  const select = (index) => click(byClass(rerender(), 'cd-item')[index]);
+  const field = () => byClass(rerender(), 'cd-ta')[0];
+  select(0);
+  click(mic());
+  await settle();
+  now += 1200;
+  click(byClass(rerender(), 'cd-mic-live')[0]);
+  await settle();
+  select(1);
+  field().props.onChange({ target: { value: '其他草稿' } });
+  finishAsr({ ok: true, json: async () => ({ text: '转写结果' }) });
+  await settle();
+  assert(field().props.value === '其他草稿', 'late speech recognition does not append to the wrong draft');
+  select(0);
+  assert(field().props.value === '转写结果', 'speech returns to the draft that started recording');
+  click(mic());
+  await settle();
+  select(1);
+  await settle();
+  assert(stopped === 2 && closed === 2, 'leaving the recording conversation releases the microphone');
+  let grant;
+  mediaDevices.getUserMedia = () => new Promise((resolve) => { grant = resolve; });
+  click(mic());
+  select(0);
+  grant(stream);
+  await settle();
+  assert(stopped === 3 && !byClass(rerender(), 'cd-mic-live').length, 'late microphone permission cannot revive recording');
+  unmount();
+  console.log('PASS: voice draft ownership and microphone cleanup on navigation');
+}
+
+async function testBackups() {
+  const answer = {
+    id: 'a', role: 'assistant', text: '回答', reasoning: '思考记录', elapsed: 3500, ttft: 500,
+    usage: { inputTokens: 12, outputTokens: 48 }, context: { system: 8, messages: 4, tools: 0 },
+    contextWindow: 1000,
+  };
+  const original = { id: 't', title: '备份', updatedAt: 1700000000000,
+    messages: [{ id: 'q', role: 'user', text: '同样的提问' }, answer] };
+  let backup;
+  const source = mount({ 'deepseek-chat-ui.threads.v1': JSON.stringify([original]) }, {
+    fetch: async (url, init) => {
+      if (url === '/chat-replica/export') backup = JSON.parse(init.body);
+      return { ok: true, json: async () => ({}), text: async () => '{"path":"backup.json"}' };
+    },
+  });
+  click(byClass(renderPanel(source), 'cd-item-menu')[0]);
+  click(menuItems(rerender())[3]);
+  await settle();
+  assert(backup.threads[0].messages[1].reasoning === answer.reasoning, 'JSON export keeps the reasoning block');
+  unmount();
+
+  const other = structuredClone(backup.threads[0]);
+  other.messages[1] = { ...answer, text: '另一条回答', ttft: -2, elapsed: '1', context: { system: -5 } };
+  const file = { name: 'backup.json', text: async () => JSON.stringify({ threads: [...backup.threads, other, other] }) };
+  const restore = async () => {
+    const input = byClass(byClass(rerender(), 'cd-modal')[0], 'cd-file-input')[0];
+    input.props.onChange({ target: { files: [file], value: '' } });
+    await settle();
+    return byClass(rerender(), 'cd-status')[0];
+  };
+  const empty = { 'deepseek-chat-ui.threads.v1': '[]' };
+  const restored = mount(empty);
+  click(byClass(renderPanel(restored), 'cd-settings')[0]);
+  await restore();
+  const imported = storedThreads(restored.storage);
+  assert(imported.length === 2, 'different answers with the same title, timestamp and first question both survive');
+  const a = imported[0].messages[1];
+  assert(a.reasoning === answer.reasoning && a.ttft === 500 && a.elapsed === 3500, 'timing and reasoning round trip');
+  assert(a.context?.messages === 4 && a.contextWindow === 1000, 'the original model window and breakdown round trip');
+  const b = imported[1].messages[1];
+  assert(!('ttft' in b) && !('elapsed' in b) && !b.context, 'invalid timing and context are dropped');
+  await restore();
+  assert(storedThreads(restored.storage).length === 2, 'reimporting an identical backup adds nothing');
+  unmount();
+
+  const full = mount(empty, { failWrites: true });
+  click(byClass(renderPanel(full), 'cd-settings')[0]);
+  const status = await restore();
+  assert(hasClass(status, 'cd-status-error') && textOf(status).includes('存储'), 'a failed save cannot report a successful import');
+  assert(!byClass(rerender(), 'cd-item').length, 'quota failure leaves the current list unchanged');
+  unmount();
+  console.log('PASS: JSON backup round trip, duplicate detection and failed writes');
+}
+
+async function testRequestSize() {
+  const requests = [];
+  const session = mount({}, {
+    fetch: chatFetch((payload) => {
+      requests.push(payload);
+      return streamResponse('{"type":"text","text":"收到"}\n{"type":"done"}\n');
+    }),
+  });
+  renderPanel(session);
+  const unicode = '附件📝'.repeat(42000);
+  const source = (name, text) => ({ name, type: 'text/plain', size: Buffer.byteLength(text), text: async () => text });
+  pickFiles([source('中文.txt', unicode)]);
+  await settle();
+  sendText('第一问');
+  await settle();
+  const clipped = requests[0].messages[0].text.split('\n')[1];
+  assert(Buffer.byteLength(clipped) > 200 * 1024 - 4 && Buffer.byteLength(clipped) <= 200 * 1024 && unicode.startsWith(clipped),
+    'the per-file cap counts UTF-8 bytes and never splits a code point');
+  const escaped = '"\\\n\r\b\t\f\u0001\ud800'.repeat(22000);
+  pickFiles(Array.from({ length: 24 }, (_, i) => source(i + '.txt', escaped)));
+  await settle();
+  sendText('第二问');
+  await settle();
+  const body = requests[1];
+  assert(Buffer.byteLength(JSON.stringify(body)) <= 4 * 1024 * 1024, 'escaped JSON and older attachments fit the Host limit');
+  assert(body.messages.length === 3 && body.messages[0].text.endsWith('第一问') && body.messages[2].text.endsWith('第二问'),
+    'request budgeting preserves the questions and earlier turns');
+  assert((body.messages[2].text.match(/【附件结束】/g) || []).length === 24 && body.messages[2].text.includes('已截断'),
+    'each file keeps its label and a truncation notice');
+  assert(textOf(byClass(rerender(), 'cd-toast')[0]).includes('截断'), 'the user sees when the model received only part of a file');
+  unmount();
+  console.log('PASS: UTF-8, escaped JSON and multi-turn attachment budgets');
+}
+
 async function main() {
+  await testTurns();
+  await testDrafts();
+  await testDraftReload();
+  testSettingsKeyboard();
+  await testReadAloud();
+  await testVoice();
+  await testBackups();
+  await testRequestSize();
   /* --- 1. every row carries a three-dot menu ------------------------------ */
   {
     const session = mount();

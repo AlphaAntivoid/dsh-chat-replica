@@ -20,7 +20,7 @@ import { pipeline } from 'node:stream/promises';
 import { appendFileSync, readFileSync, statSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join } from 'node:path';
+import { extname, isAbsolute, join } from 'node:path';
 
 const SYSTEM_PROMPT = [
   '你是 DeepSeek，一个乐于助人的 AI 助手。',
@@ -156,16 +156,17 @@ async function chatStream(req, res, ctx) {
   const llm = ctx.get('llm');
   if (llm === undefined) return sendJson(res, 503, { error: 'llm-unavailable' });
   const fallback = readSelection(ctx);
-  if (fallback === undefined) return sendJson(res, 503, { error: 'model-unavailable' });
 
   let payload;
   try {
     payload = JSON.parse((await readBody(req, MAX_CHAT_BODY)).toString('utf8') || '{}');
   } catch (error) {
-    return sendJson(res, 400, { error: 'bad-json', message: messageOf(error) });
+    return sendBodyError(res, error);
   }
 
+  if (!payload || typeof payload !== 'object') return sendJson(res, 400, { error: 'bad-json' });
   const selection = await resolveRequestSelection(llm, payload.model, fallback);
+  if (!selection) return sendJson(res, 503, { error: 'model-unavailable' });
   const profile = await modelProfile(llm, selection.provider, selection.model);
   const messages = toRequestMessages(payload.messages, selection.provider, selection.model);
   if (messages.length === 0) return sendJson(res, 400, { error: 'empty' });
@@ -391,24 +392,37 @@ export async function resolveRequestSelection(llm, requested, fallback) {
 /* ------------------------------------------------------------- transcribe */
 
 async function transcribe(req, res, ctx, url) {
-  const audio = await readBody(req, MAX_AUDIO_BODY);
+  let audio;
+  try {
+    audio = await readBody(req, MAX_AUDIO_BODY);
+  } catch (error) {
+    return sendBodyError(res, error);
+  }
   if (audio.length < 64) return sendJson(res, 400, { error: 'audio-too-short' });
+  if (res.destroyed || res.writableEnded) return;
   const language = url.searchParams.get('lang') ?? 'zh';
   const speech = ctx.get('speechToText');
-  if (speech !== undefined) {
-    try {
-      const spec = speech.resolve({ audio: new Uint8Array(audio), language });
-      const result = await speech.transcribe(spec, new AbortController().signal);
-      return sendJson(res, 200, { text: result?.text ?? '' });
-    } catch (error) {
-      /* fall through to the App bridge: both are the same on-device engine */
-    }
-  }
+  const abort = new AbortController();
+  const onClose = () => abort.abort();
+  res.on('close', onClose);
   try {
-    const result = await bridgeTranscribe(audio, language);
-    sendJson(res, 200, { text: result.text, source: 'device-bridge' });
+    if (speech !== undefined) {
+      try {
+        const spec = speech.resolve({ audio: new Uint8Array(audio), language });
+        const result = await speech.transcribe(spec, abort.signal);
+        if (abort.signal.aborted) return;
+        return sendJson(res, 200, { text: result?.text ?? '' });
+      } catch (error) {
+        // A disconnect must not start a second transcription on the device.
+        if (abort.signal.aborted) return;
+      }
+    }
+    const result = await bridgeTranscribe(audio, language, abort.signal);
+    if (!abort.signal.aborted) sendJson(res, 200, { text: result.text, source: 'device-bridge' });
   } catch (error) {
-    sendJson(res, 502, { error: 'asr-failed', message: messageOf(error) });
+    if (!abort.signal.aborted) sendJson(res, 502, { error: 'asr-failed', message: messageOf(error) });
+  } finally {
+    res.off('close', onClose);
   }
 }
 
@@ -442,7 +456,7 @@ function bridgeConfig() {
 }
 
 /** Send one 16 kHz PCM16 WAV to the App and return its transcript. */
-function bridgeTranscribe(audio, language) {
+function bridgeTranscribe(audio, language, signal) {
   const { token, port } = bridgeConfig();
   if (token === '' || port === 0) return Promise.reject(new Error('语音桥不可用'));
   if (audio.length < 44 || audio.toString('ascii', 0, 4) !== 'RIFF') {
@@ -454,6 +468,7 @@ function bridgeTranscribe(audio, language) {
         host: '127.0.0.1',
         port,
         method: 'POST',
+        signal,
         path: `/device/asr?language=${encodeURIComponent(language)}`,
         headers: {
           'x-device-token': token,
@@ -464,6 +479,7 @@ function bridgeTranscribe(audio, language) {
       },
       (response) => {
         const chunks = [];
+        response.on('error', reject);
         response.on('data', (chunk) => chunks.push(chunk));
         response.on('end', () => {
           const text = Buffer.concat(chunks).toString('utf8').trim();
@@ -492,10 +508,15 @@ async function readBody(req, maxBytes) {
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > maxBytes) throw new Error('request body too large');
+    if (size > maxBytes) throw new RangeError('request body too large');
     chunks.push(chunk);
   }
   return Buffer.concat(chunks);
+}
+
+function sendBodyError(res, error) {
+  if (error instanceof RangeError) return sendJson(res, 413, { error: 'too-large', message: messageOf(error) });
+  return sendJson(res, 400, { error: error instanceof SyntaxError ? 'bad-json' : 'bad-body', message: messageOf(error) });
 }
 
 function sendJson(res, status, body) {
@@ -720,6 +741,23 @@ export function exportPaths() {
   return entries.filter((entry) => isDirectory(entry.path));
 }
 
+/** Never overwrite an existing backup, even when two requests arrive together. */
+async function writeExport(dir, preferred, data) {
+  await mkdir(dir, { recursive: true });
+  const extension = extname(preferred);
+  const stem = preferred.slice(0, -extension.length);
+  for (let copy = 0; ; copy += 1) {
+    const name = copy === 0 ? preferred : stem + ' (' + copy + ')' + extension;
+    const path = join(dir, name);
+    try {
+      await writeFile(path, data, { flag: 'wx' });
+      return { path, name, dir };
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+    }
+  }
+}
+
 /**
  * Write a page-built DeepSeek-format ZIP archive into the export directory.
  * The page composes the archive (it owns the image blobs); the Host only picks
@@ -730,7 +768,7 @@ async function exportOfficialArchive(req, res, url) {
   try {
     bytes = await readBody(req, MAX_ARCHIVE_BODY);
   } catch (error) {
-    return sendJson(res, 413, { error: 'too-large', message: messageOf(error) });
+    return sendBodyError(res, error);
   }
   if (bytes.length < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) {
     return sendJson(res, 400, { error: 'not-zip' });
@@ -742,15 +780,16 @@ async function exportOfficialArchive(req, res, url) {
   const candidates = exportCandidates(requested, isDirectory);
   const failures = [];
   for (const dir of candidates) {
-    const path = join(dir, name);
+    let file;
     try {
-      await mkdir(dir, { recursive: true });
-      await writeFile(path, bytes);
-      logExport({ ok: true, path, name, dir, count: 0, bytes: bytes.length, requested, format: 'official' });
-      return sendJson(res, 200, { path, name, dir, bytes: bytes.length });
+      file = await writeExport(dir, name, bytes);
     } catch (error) {
       failures.push(`${dir}: ${messageOf(error)}`);
+      continue;
     }
+    const result = { ...file, bytes: bytes.length };
+    logExport({ ok: true, ...result, count: 0, requested, format: 'official' });
+    return sendJson(res, 200, result);
   }
   logExport({ ok: false, requested, failures, format: 'official' });
   sendJson(res, 500, { error: 'write-failed', message: failures.join(' | ') });
@@ -762,7 +801,7 @@ async function exportConversations(req, res) {
   try {
     payload = JSON.parse((await readBody(req, MAX_EXPORT_BODY)).toString('utf8') || '{}');
   } catch (error) {
-    return sendJson(res, 400, { error: 'bad-json', message: messageOf(error) });
+    return sendBodyError(res, error);
   }
   const threads = Array.isArray(payload?.threads) ? payload.threads : null;
   if (threads === null) return sendJson(res, 400, { error: 'no-threads' });
@@ -800,15 +839,14 @@ async function exportConversations(req, res) {
 
   const failures = [];
   for (const dir of candidates) {
-    const path = join(dir, name);
+    let file;
     try {
-      await mkdir(dir, { recursive: true });
-      await writeFile(path, text, 'utf8');
+      file = await writeExport(dir, name, text);
     } catch (error) {
       failures.push(`${dir}: ${messageOf(error)}`);
       continue;
     }
-    const result = { path, name, dir: dirname(path), count: threads.length, bytes: Buffer.byteLength(text) };
+    const result = { ...file, count: threads.length, bytes: Buffer.byteLength(text) };
     logExport({ ok: true, ...result, requested });
     return sendJson(res, 200, result);
   }
@@ -917,6 +955,30 @@ function sanitizeUsage(value) {
   return out.inputTokens === undefined && out.outputTokens === undefined ? undefined : out;
 }
 
+/** Mirror the client allow-list without trusting client-supplied metadata. */
+function backupDetails(message) {
+  const details = {};
+  const usage = sanitizeUsage(message.usage);
+  if (usage) details.usage = usage;
+  if (message.role !== 'assistant') return details;
+  if (typeof message.reasoning === 'string' && message.reasoning) details.reasoning = message.reasoning;
+  if (message.stopped === true) details.stopped = true;
+  if (Number.isSafeInteger(message.elapsed) && message.elapsed >= 0) {
+    details.elapsed = message.elapsed;
+    if (Number.isSafeInteger(message.ttft) && message.ttft >= 0 && message.ttft <= message.elapsed) {
+      details.ttft = message.ttft;
+    }
+  }
+  if (Number.isSafeInteger(message.contextWindow) && message.contextWindow > 0) {
+    details.contextWindow = message.contextWindow;
+  }
+  const context = message.context;
+  if (context && ['system', 'messages', 'tools'].every((key) => Number.isSafeInteger(context[key]) && context[key] >= 0)) {
+    details.context = { system: context.system, messages: context.messages, tools: context.tools };
+  }
+  return details;
+}
+
 function sanitizeThread(thread) {
   const messages = Array.isArray(thread?.messages) ? thread.messages : [];
   return {
@@ -929,7 +991,7 @@ function sanitizeThread(thread) {
         role: message.role === 'assistant' ? 'assistant' : 'user',
         text: typeof message.text === 'string' ? message.text : '',
         ...(typeof message.at === 'number' ? { at: message.at } : {}),
-        ...(sanitizeUsage(message.usage) === undefined ? {} : { usage: sanitizeUsage(message.usage) }),
+        ...backupDetails(message),
         ...(Array.isArray(message.files) && message.files.length > 0
           ? {
               files: message.files.map((file) => ({
@@ -1024,27 +1086,31 @@ async function speak(req, res, ctx) {
   try {
     payload = JSON.parse((await readBody(req, MAX_CHAT_BODY)).toString('utf8') || '{}');
   } catch (error) {
-    return sendJson(res, 400, { error: 'bad-json', message: messageOf(error) });
+    return sendBodyError(res, error);
   }
-  const text = typeof payload.text === 'string' ? payload.text.trim().slice(0, 8000) : '';
+  const text = typeof payload?.text === 'string' ? payload.text.trim().slice(0, 8000) : '';
   if (text === '') return sendJson(res, 400, { error: 'empty-text' });
+  if (res.destroyed || res.writableEnded) return;
   const voice = TTS_VOICES.has(payload.voice) ? payload.voice : 'stella';
-
-  const key = await resolveApiKey(ctx);
-  if (key === '') return sendJson(res, 503, { error: 'no-key', message: '没有可用的 DeepSeek API Key' });
 
   const abort = new AbortController();
   const onClose = () => abort.abort();
   res.on('close', onClose);
   try {
+    const key = await resolveApiKey(ctx);
+    if (abort.signal.aborted) return;
+    if (key === '') return sendJson(res, 503, { error: 'no-key', message: '没有可用的 DeepSeek API Key' });
+
     const upstream = await fetch(TTS_URL, {
       method: 'POST',
       headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
       body: JSON.stringify({ text, voice_id: voice, format: 'pcm', filter_markdown: true }),
       signal: abort.signal,
     });
+    if (abort.signal.aborted) return;
     if (!upstream.ok) {
       const detail = await upstream.text().catch(() => '');
+      if (abort.signal.aborted) return;
       return sendJson(res, 502, {
         error: 'tts-failed',
         status: upstream.status,
@@ -1059,6 +1125,7 @@ async function speak(req, res, ctx) {
     });
     await pipeline(Readable.fromWeb(upstream.body), res);
   } catch (error) {
+    if (abort.signal.aborted) return;
     if (!res.headersSent) return sendJson(res, 502, { error: 'tts-failed', message: messageOf(error) });
     if (!res.writableEnded) res.end();
   } finally {
