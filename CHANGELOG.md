@@ -3,6 +3,32 @@
 每个版本同时保留中文与 English 两小节；`scripts/release-notes.mjs` 会取出版本对应小节作为 GitHub Release 的正文。
 Every version keeps a Chinese and an English section together; `scripts/release-notes.mjs` turns that section into the GitHub Release body.
 
+## 1.27.1
+
+### 中文
+
+**安装或升级后请重启 DSH**，让 Host 和界面同时更新。
+
+- 重新生成或重试较早的回答时，插件从对应提问分叉，保留原对话的后续消息。最后一轮仍可原地重新生成
+- 修复流式回答结束时报错、自动朗读失败，以及旧请求结束时新请求的停止按钮消失的问题。断流保留已收到的文字并提供重试
+- 生成期间上翻阅读时保持滚动位置。单轮用量跟随点击的回答，统计首 token 时间时排除搜索状态，输出速度只使用有计时和输出记录的轮次
+- 附件和语音转写各自跟随原草稿。文件读取中禁止发送，拼音选词不会提前提交，窄屏长模型名不再遮挡控制按钮
+- 附件按 UTF-8 字节截断，计入整个请求的 4 MiB 上限。DSH 未设默认模型时仍可使用手动选择的可用模型
+- 重名导出自动编号。JSON 保留思考内容、耗时与上下文统计。导入区分同一提问的不同回答，存储写入失败时保留当前列表并提示
+- 新增流式对话、附件、语音、备份和 Host 路由回归测试
+
+### English
+
+**Restart DSH after installing or upgrading** to load the new Host and UI together.
+
+- Regenerating or retrying an earlier answer forks from its question and preserves later messages. The latest answer still regenerates in place.
+- Fixed stream completion, auto-read and cancellation races. Interrupted answers keep their partial text and offer a retry.
+- Scrolling up pauses automatic following. Usage panels show the selected turn. Search status no longer counts as a first token, and output speed pairs tokens with measured durations.
+- Attachments and transcripts stay with their original drafts. File reads and IME composition prevent premature sends. Long model names leave the controls usable on narrow screens.
+- Attachment excerpts respect UTF-8 byte limits and the 4 MiB request budget. Explicit model choices work without a profile default.
+- Repeated exports receive unique filenames. JSON restores reasoning, timings and context statistics. Import keeps different answers to the same question and reports storage failures before changing the list.
+- Added regression tests for streaming, attachments, speech, backups and Host routes.
+
 ## 1.27.0
 
 ### 中文

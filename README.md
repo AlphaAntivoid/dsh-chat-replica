@@ -66,16 +66,19 @@
 
 - 会话侧栏：按今天 / 昨天 / 7 天内 / 30 天内分组，本地持久化；右上角胶囊 `☰` 打开抽屉、`＋` 新建对话
 - 会话搜索：按标题与消息全文过滤，回车直接打开第一条命中；Esc 或输入框里的清除按钮恢复全部
-- 草稿按会话隔离：在 A 里打半句去 B 不会串，切走面板再回来也还在
+- 文字草稿按会话保存，关闭面板后仍可恢复。未发送的附件在本次打开面板期间按会话保留，关闭面板后需重新选择
+- 录音中切换会话会关闭麦克风。已停止录音并开始识别时，结果会回填开始录音的草稿
 - 键盘可用：菜单方向键 / Home / End 导航，行上 F2 重命名、Delete 删除，对话框内 Tab 循环且关闭后焦点还原
 - 每条消息带本地时间（`HH:MM`），悬停或触屏时与操作按钮一起显示
 - 任意一条回答可「分叉」：把会话复制到该回答为止生成新会话（标题带「· 分叉」），方便换个方向继续；分叉不继承置顶
+- 点击旧回答的「在新对话中重新生成」或「在新对话中重试」，只带上截至对应提问的历史，保留原会话。最后一条回答仍在原位置重新生成
 - 用户消息可「编辑」并重新生成：保存后截断到该条、丢弃之后的内容（Ctrl/Cmd+Enter 保存，Esc 取消）
 - 单条会话可导出为 **Markdown** 阅读稿；JSON 仍用于备份与再导入
 - **导出也可选 DeepSeek 官方格式**：生成与 App 导出同结构的 ZIP（`manifest.json` / `user.json` / `chat_session_index.json` / `chat_sessions/<id>.json` + `_files/` 图片），本插件的导入能原样读回
-- **图片**：回形针可上传图片（自动缩放到最长边 1600px 后存进本地 IndexedDB），气泡里显示缩略图，点开是大图灯箱（Esc 关闭）；从 DeepSeek 导出 ZIP 导入的图片附件同样会显示
-- **附件限制与 App 对齐**：每条对话最多 50 个附件；图片 ≤ 64 MB，文本类文件 ≤ 32 MB。正文大的文件存进 IndexedDB（不进 localStorage），发给模型时每份附件最多 200 KiB，超出会标注「已截断」
-- **一键到底**：消息滚离底部后，输入框上方浮出圆形按钮，点击按 280ms 线性滚回底部；按钮本身用 `0.28s linear` 淡入淡出
+- 用输入框左下角的「＋」选择图片或文本。图片保存在浏览器 IndexedDB 中，通常会缩放到最长边 1600px，超过 8 MiB 的图片直接保留原图。点缩略图可放大，按 Esc 关闭
+- 每条消息最多 50 个附件，单张图片最多 64 MiB，单个文本文件最多 32 MiB。文件尚未读完时可以继续输入或移除附件，读完后才能发送
+- 每份文本附件最多发送 200 KiB 的 UTF-8 正文。整次请求含历史消息和 JSON 转义，上限为 4 MiB。正文优先保留，附件摘录共享余量。截断时页面会提示，本地文件不变。图片只向模型提供文件名
+- 回答生成时可上翻阅读，点「回到底部」可恢复自动跟随。距离底部超过 240px 时按钮出现，滚动动画持续 280ms
 - 右上角是常驻操作胶囊（查找 / 朗读 / 新对话）；侧栏开关与查找按钮的增减都走 `0.28s linear` 横向动画，开新对话时查找按钮会平滑收起
 - 侧边栏本身也是滑入 / 滑出的：宽度在 0 与 261px 之间以 0.28s linear 过渡，和胶囊的收缩同步
 - 会话内查找：`Ctrl/Cmd+F`，命中词高亮、当前命中实色，回车 / Shift+回车上下跳转，Esc 关闭
@@ -86,7 +89,6 @@
 - 点用量行可展开本轮明细（未缓存输入 / 缓存读取 / 缓存写入 / 输出（含推理）/ 缓存命中 / 总计），点圆环可展开上下文面板（百分比、进度条、`~已用 / 窗口`、剩余量、按来源分段）
 - 导出带上用量：JSON 保留每轮 `usage`（导入也保留），Markdown 在每条回答后追加一行 `_用量：↑ … · ↓ … · 缓存命中 …%_`
 - 消息气泡、欢迎语、输入框，Markdown（标题 / 列表 / 行内代码 / 代码块）与「已思考」折叠块
-- 输入框右侧：📎 上传文本文件、🎤 语音输入、发送 / 停止
 - 「深度思考」映射到模型的 reasoningEffort（开 = max，关 = off，档位取自模型声明）
 - 「智能搜索」先 `ctx.web.search()` 检索，再把前两条正文塞进系统提示，答案带来源链接
 - 朗读：官方 TTS 代理，音色 海星（女声）stella / 暗潮（男声）tide；每条回答下方有朗读 / 停止
@@ -131,10 +133,10 @@
 设置 → 数据管理 → 导入历史对话 接受两种文件：
 
 - **本插件导出的 JSON**：`{ "threads": [ ... ] }` 或同结构的裸数组
-- **DeepSeek 官方 App 导出的 ZIP**（`deepseek_data-YYYY-MM-DD.zip`）：页面内置无依赖 ZIP 读取（stored / deflate，ZIP64 会明确报错），只解压 `chat_sessions/*.json`，不碰图片附件。映射规则：
+- **DeepSeek 官方 App 导出的 ZIP**（`deepseek_data-YYYY-MM-DD.zip`）支持 stored 和 deflate，不支持 ZIP64。插件只提取 `chat_sessions/*.json` 和会话引用的附件
   - `REQUEST` / `RESPONSE` / `TEMPLATE_RESPONSE` 片段 → 消息正文
   - `THINK` 片段 → 回答下方可折叠的「已思考」块
-  - `FILE` 片段 → 附件名标签（本插件不渲染图片，只保留文件名）
+  - `FILE` 片段 → 可读取的图片显示为缩略图，文本附件保存到本地，缺失的附件只保留文件名
   - `pinned`、`inserted_at` / `updated_at` → 置顶与时间；工具调用、联网搜索片段会跳过
   - 顺序按 `parent_id` 链还原到 `current_message_id`：官方导出里回答的时间戳比提问早几毫秒，按时间排序会把每一对问答颠倒，所以不能用时间排；编辑 / 重新生成留下的废弃分支也不会导入
 
@@ -144,7 +146,7 @@
 
 设置 → 数据管理 里有两种导出：
 
-- **导出历史对话**：默认 JSON（`{ "threads": [ ... ] }`），`格式` 选 Markdown 时写 `.md` 阅读稿
+- **导出历史对话**生成 JSON（`{ "threads": [ ... ] }`），保留文本附件、思考内容、用量、耗时与上下文统计。需要图片请另存 ZIP。单条会话的「⋯」菜单还可导出 Markdown 阅读稿
 - **导出 DeepSeek 格式**：生成 `deepseek_data-YYYY-MM-DD.zip`，目录结构与官方 App 导出一致：
 
 ```
@@ -158,7 +160,7 @@ chat_sessions/<uuid>_files/ 附件与图片
 - 消息按 `parent_id` 串成单链，`current_message_id` 指向最后一条；`REQUEST` / `RESPONSE` / `THINK` / `FILE` 片段与官方一致，`status` 写 `FINISHED`
 - 图片从本地图片库取出写进 `_files/`，文件名没有扩展名时按 MIME 补 `.png/.webp/...`
 - ZIP 在浏览器里组装（有 `CompressionStream` 时用 deflate，否则 stored），再交给 Host 写进「导出位置」
-- 这份 ZIP 可以被本插件的导入原样读回；实测把真实的 30 个会话（1056 条消息、154 张图）导出再导入，逐会话对比 0 差异
+- 同一天再次导出时自动添加 ` (1)`、` (2)` 等后缀，保留已有文件。JSON 和 Markdown 也按同样的规则避免重名覆盖
 
 ## 环境要求
 
@@ -171,19 +173,19 @@ chat_sessions/<uuid>_files/ 附件与图片
 ## 安装
 
 最快的方式：从 [Releases](https://github.com/AlphaAntivoid/dsh-chat-replica/releases/latest) 下载最新的
-`dsh-chat-replica-<version>.tar.gz`，然后打开 DSH → **插件 → 安装 → 选择该 tar.gz**，刷新页面，
+`dsh-chat-replica-<version>.tar.gz`，然后打开 DSH → **插件 → 安装 → 选择该 tar.gz**。安装或升级后重启 DSH，让 Host 和界面同时生效。
 侧栏会出现面板图标「对话模式」，点开即占满中间面板。
 
-也可以自己从源码打包（本仓库就是插件包本体，`package.json` 在根目录；Plugin Manager 接受
-「根目录包着一层文件夹」的 tarball）：
+也可以用 Node.js 22、npm 和 tar 从源码测试并打包。
 
 ```sh
 git clone https://github.com/AlphaAntivoid/dsh-chat-replica.git
-cd ..
-tar -czf dsh-chat-replica.tar.gz dsh-chat-replica
+cd dsh-chat-replica
+npm test
+npm run bundle
 ```
 
-再在 DSH 里安装这个 `dsh-chat-replica.tar.gz`。
+在 DSH 里选择 `dist/dsh-chat-replica-<version>.tar.gz` 安装。
 
 ### 手动安装
 
@@ -274,17 +276,16 @@ tar -czf dsh-chat-replica.tar.gz dsh-chat-replica
 
 ## 已知边界
 
-- 上传只收文本类文件（≤512 KB、≤5 个），PDF / Office / 图片不解析。
 - 语音依赖 WebView 的麦克风授权与 `speechToText` provider；两者缺失时会提示。
 - 语音识别模型（SenseVoice，163 MB）未下载时麦克风会提示；下载后可离线识别。
 - 语言切换写的是 DSH 自己的 locale 偏好，所以整个界面（含侧栏）会一起换语言。
-- 导入会跳过重复条目：标题、更新时间、消息数与首条消息相同视为同一份，状态栏会显示跳过数量
+- 导入按标题、更新时间、各轮角色与正文、思考内容和附件信息去重。同一问题的不同回答会分别保留，状态栏会显示跳过数量
 - 本地存储写满时不会静默丢数据，会弹出「本地存储已满」提示
 - 面板渲染异常时只显示这一块的兜底页（带重试），不会整页白屏
 - 「删除」只有 8 秒撤销窗口（提示条上的「撤销」）；超时，或期间再次删除其他会话会覆盖撤销快照，之后不可恢复
 - Markdown 导出目前只支持单条会话；批量导出与导入仍使用 JSON
 - 图片只存在浏览器的 IndexedDB（数据库 `deepseek-chat-ui-images`），不会进入 JSON / Markdown 导出，也不会发给模型；请求里只带一行「【图片】文件名」提示
-- 附件限制对齐官方 App（50 个/条、图片 64 MB、文本 32 MB），但**格式**仍只支持文本类与图片：App 支持的 PDF / Word / Excel / PPT（100 MB）不在解析范围内
+- 支持图片和文本文件，暂不解析 PDF、Word、Excel 或 PPT。Host 每次最多接收 64 MiB 的 JSON 或 Markdown 导出请求、96 MiB 的 ZIP 文件
 - 上下文占用是**近似值**：上一次计费输入 + 本轮输出，除以 route 声明的窗口；DSH 那边有 token-meter 的压力投影，这里没有等价的实时采样。分段条同理，是按字符数的估算（CJK 1 字 ≈ 1 token、ASCII 4 字符 ≈ 1 token），不是 provider 的精确分词
 
 ## 复刻来源

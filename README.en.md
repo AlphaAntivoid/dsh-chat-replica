@@ -68,16 +68,19 @@ Light theme:
 
 - Conversation sidebar grouped by Today / Yesterday / Previous 7 days / Previous 30 days, persisted locally; the `☰` capsule opens the drawer and `＋` starts a new conversation
 - Conversation search filters titles and message bodies; Enter opens the first match, while Esc or the clear button in the field restores the full list
-- Drafts are stored per conversation: half a sentence typed in A never shows up in B, and it survives leaving the panel
+- Each conversation keeps its own text draft across panel reloads. Unsent attachments stay with the draft while the panel is open. Select them again after closing it.
+- Changing conversations stops the microphone. A transcript already in progress returns to the draft that started the recording.
 - Keyboard support: arrow keys / Home / End navigate the menu, F2 renames and Delete deletes a focused conversation, and Tab stays inside dialogs with focus restored on close
 - Every message carries its local time (`HH:MM`), shown with the action buttons on hover or on touch
 - Any answer can be forked: the conversation is copied up to that answer into a new one titled "· fork", so you can continue in another direction; pin state is not inherited
+- Retrying or regenerating an earlier answer opens a fork with the history up to that question. The original conversation keeps all later messages. The latest answer still regenerates in place.
 - A user message can be edited and re-answered: saving truncates to that message and discards what follows (Ctrl/Cmd+Enter saves, Esc cancels)
 - A single conversation can be exported as a **Markdown** reading copy; JSON remains the backup and re-import format
 - **Exports can also use the official DeepSeek format**: a ZIP laid out like the app export (`manifest.json` / `user.json` / `chat_session_index.json` / `chat_sessions/<id>.json` plus `_files/` images), which this plugin's importer reads back unchanged
-- **Images**: the paperclip uploads images (downscaled to a 1600px long edge and stored in local IndexedDB); bubbles show thumbnails and clicking opens a lightbox (Esc closes). Images imported from a DeepSeek export ZIP are shown the same way
-- **Attachment limits match the app**: up to 50 attachments per conversation, images ≤ 64 MB and text files ≤ 32 MB. Bodies are stored in IndexedDB (never localStorage), and each attachment is capped at 200 KiB when sent to the model, marked as truncated
-- **Jump to bottom**: once the messages scroll away from the bottom, a round button floats above the composer; clicking scrolls back linearly over 280ms, and the button itself fades with `0.28s linear`
+- Use **+** to attach images or text files. Images live in IndexedDB. The browser normally scales the longest edge to 1600px and keeps files over 8 MiB unchanged. Click a thumbnail to enlarge it and press Esc to close.
+- A message accepts up to 50 attachments, with a limit of 64 MiB per image or 32 MiB per text file. While files load you can type or remove attachments. Sending becomes available when the files are ready.
+- Each text file contributes up to 200 KiB of UTF-8 content. Conversation text takes priority within the 4 MiB request limit, including JSON escapes. Files share the remaining space. The page reports any truncation and keeps the complete local file. Only image names reach the model.
+- Scroll up while an answer streams to read earlier messages. **Jump to bottom** appears more than 240px from the bottom. It scrolls down over 280ms and resumes following the answer.
 - The top-right capsule is always there (find / read-aloud / new chat); both the sidebar toggle and the find button enter or leave with a `0.28s linear` horizontal animation, so starting a new chat collapses the find button smoothly
 - The sidebar itself slides too: its width transitions between 0 and 261px over 0.28s linear, in sync with the capsule
 - Find in a conversation: Ctrl/Cmd+F highlights matches, marks the current one solid, Enter / Shift+Enter jump, Esc closes
@@ -88,7 +91,6 @@ Light theme:
 - Clicking the usage line opens this turn's breakdown (uncached input / cached input / cache write / output with reasoning / cache hit / total); clicking the ring opens the context panel (percentage, bar, `~used / window`, remaining tokens, split by origin)
 - Exports carry usage: JSON keeps each turn's `usage` (and restores it on import), and Markdown appends `_用量：↑ … · ↓ … · 缓存命中 …%_` after every answer
 - Message bubbles, welcome screen, composer, Markdown (headings / lists / inline code / code blocks) and a collapsible "Thought" block
-- Upload text files, voice input, send / stop on the right of the composer
 - "Deep thinking" maps to the model's reasoningEffort (on = max, off = off; levels come from the model declaration)
 - "Smart search" queries `ctx.web.search()` first, then puts the first two pages of text into the system prompt; answers carry source links
 - Read-aloud through the official TTS proxy, with two voices: Stella (female) and Tide (male); each answer has play / stop buttons
@@ -135,10 +137,10 @@ demo conversations.
 Settings → Data → Import history accepts two kinds of files:
 
 - **This plugin's JSON export**: `{ "threads": [ ... ] }` or a bare array of the same shape
-- **The DeepSeek app export ZIP** (`deepseek_data-YYYY-MM-DD.zip`): the page ships a dependency-free ZIP reader (stored / deflate; ZIP64 is reported as unsupported) and only extracts `chat_sessions/*.json` — attachments stay untouched. Mapping:
+- **The DeepSeek app export ZIP** (`deepseek_data-YYYY-MM-DD.zip`) supports stored and deflated entries. ZIP64 is unsupported. The plugin extracts `chat_sessions/*.json` and the attachments those sessions reference.
   - `REQUEST` / `RESPONSE` / `TEMPLATE_RESPONSE` fragments become the message text
   - `THINK` fragments become the collapsible "Thought" block under an answer
-  - `FILE` fragments become attachment-name chips (images are not rendered here, only their names are kept)
+  - `FILE` fragments restore image thumbnails and local text attachments when available. Missing files keep their names.
   - `pinned`, `inserted_at` / `updated_at` become the pin state and timestamps; tool calls and search fragments are skipped
   - Ordering follows the `parent_id` chain up to `current_message_id`: the export stamps an answer a few milliseconds *before* its question, so sorting by time would swap every pair; abandoned edit/regenerate branches are not imported
 
@@ -148,7 +150,7 @@ Importing the same file twice is deduplicated by fingerprint, and a failed parse
 
 Settings → Data offers two exports:
 
-- **Export history**: JSON by default (`{ "threads": [ ... ] }`), or a `.md` reading copy when the format is Markdown
+- **Export history** writes JSON (`{ "threads": [ ... ] }`) with text attachments, reasoning, usage, timings and context statistics. Choose ZIP to include images. The conversation menu also offers Markdown for a single chat.
 - **Export DeepSeek format**: writes `deepseek_data-YYYY-MM-DD.zip` with the official app's layout:
 
 ```
@@ -162,7 +164,7 @@ chat_sessions/<uuid>_files/ attachments and images
 - Messages form a `parent_id` chain and `current_message_id` points at the last one; `REQUEST` / `RESPONSE` / `THINK` / `FILE` fragments match the official shape and `status` is `FINISHED`
 - Images are pulled from the local image store into `_files/`; when a name lacks an extension one is added from the MIME type
 - The ZIP is assembled in the page (deflate via `CompressionStream` when available, stored otherwise) and handed to the Host to write into the export folder
-- This archive imports back into the plugin unchanged; a real 30-conversation export (1056 messages, 154 images) round-tripped with zero per-conversation differences
+- Repeated exports on the same day get a suffix such as ` (1)` or ` (2)`. JSON and Markdown use the same naming rule to preserve existing files.
 
 ## Requirements
 
@@ -178,19 +180,19 @@ chat_sessions/<uuid>_files/ attachments and images
 
 The fastest way: download the latest `dsh-chat-replica-<version>.tar.gz` from
 [Releases](https://github.com/AlphaAntivoid/dsh-chat-replica/releases/latest), then in DSH open
-**Plugins → Install → pick the tarball**, refresh the page, and click the **Chat mode** panel icon in the
-sidebar. The page fills the main panel.
+**Plugins → Install → pick the tarball**. Restart DSH after installation or upgrade to load the Host and
+the UI together. Open the **Chat mode** icon in the sidebar.
 
-You can also build the bundle from source (this repository is the package itself, `package.json` at the root;
-the Plugin Manager expects a tarball with one folder at its root):
+You can also test and build the bundle from source using Node.js 22, npm and tar.
 
 ```sh
 git clone https://github.com/AlphaAntivoid/dsh-chat-replica.git
-cd ..
-tar -czf dsh-chat-replica.tar.gz dsh-chat-replica
+cd dsh-chat-replica
+npm test
+npm run bundle
 ```
 
-Then install that `dsh-chat-replica.tar.gz`.
+Install `dist/dsh-chat-replica-<version>.tar.gz` in DSH.
 
 ### Manual install
 
@@ -293,16 +295,15 @@ Restart DSH to take effect. To uninstall, remove that insert and the
 
 ## Known limitations
 
-- Upload accepts text-like files only (≤512 KB, at most 5); PDF / Office / images are not parsed.
 - Voice depends on the WebView's microphone permission and a `speechToText` provider; a missing one produces a hint.
 - The speech model (SenseVoice, 163 MB) is downloaded on first use; offline recognition works once it is present.
 - Switching the language writes DSH's own locale preference, so the whole UI (sidebar included) switches with it.
-- Import skips duplicates: same title, update time, message count and first message means the same conversation, and the status line reports how many were skipped
+- Import compares the title, update time, all message roles and texts, reasoning and attachment metadata. Different answers to the same question stay separate. The status line reports skipped duplicates.
 - A full localStorage is surfaced as a "local storage is full" toast instead of silently dropping changes
 - A render failure shows a fallback inside this panel (with retry) instead of blanking the whole page
 - Only a single conversation can be exported as Markdown; bulk export and import still use JSON
 - Images live only in the browser's IndexedDB (database `deepseek-chat-ui-images`); they are not part of the JSON / Markdown exports and are not sent to the model — the request only carries a `【图片】name` hint line
-- Attachment limits follow the official app (50 per conversation, 64 MB images, 32 MB text), but the **formats** stay text-only plus images: the PDF / Word / Excel / PPT files the app accepts (100 MB) are not parsed here
+- Images and text files are supported. PDF, Word, Excel and PowerPoint parsing is unavailable. The Host accepts up to 64 MiB per JSON or Markdown export request and 96 MiB per ZIP archive.
 - Context occupancy is an **approximation**: last billed input plus this turn's output, divided by the route's
   declared window. DSH has a token-meter pressure projection; this plugin has no equivalent live sampling. The
   segmented bar is likewise a character-count estimate (one token per CJK character, one per four ASCII
