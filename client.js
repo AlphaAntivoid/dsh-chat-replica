@@ -282,6 +282,8 @@ window.__ModuleLoader__.load({
       'toast.fileUnsupported': '只支持文本类文件（代码、txt、md、csv 等）',
       'toast.imageUnsupported': '图片读取失败',
       'toast.fileLimit': '最多附带 50 个文件',
+      'file.reading': '正在读取 {name}…',
+      'file.remove': '移除附件 {name}',
       'toast.network': '服务未响应，请稍后重试',
       'error.incomplete': '回答中断，请重试',
       'error.empty': '模型没有返回回答，请重试',
@@ -494,6 +496,8 @@ window.__ModuleLoader__.load({
       'toast.imageUnsupported': 'Could not read this image',
       'toast.fileLimit': 'At most 50 attachments',
       'toast.network': 'The service did not respond — try again',
+      'file.reading': 'Reading {name}…',
+      'file.remove': 'Remove attachment {name}',
       'error.incomplete': 'The response was interrupted. Please retry.',
       'error.empty': 'The model returned no answer. Please retry.',
       'transcribing': 'Transcribing…',
@@ -2168,55 +2172,52 @@ window.__ModuleLoader__.load({
       return buffer;
     }
 
-    async function beginRecording() {
+    /** Always release the microphone, including permission and setup races. */
+    async function releaseRecording(recorder) {
+      recorder.stream.getTracks().forEach((track) => track.stop());
+      try {
+        if (recorder.context) await recorder.context.close();
+      } catch (error) {
+        /* Closing an already closed context is fine. */
+      }
+    }
+
+    async function beginRecording(signal) {
       const media = navigator.mediaDevices;
-      if (!media || typeof media.getUserMedia !== 'function') throw new Error('microphone-unavailable');
+      const Ctor = window.AudioContext || window.webkitAudioContext;
+      if (!Ctor || !media || typeof media.getUserMedia !== 'function') throw new Error('microphone-unavailable');
       const stream = await media.getUserMedia({
         audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
       });
-      const Ctor = window.AudioContext || window.webkitAudioContext;
-      if (!Ctor) throw new Error('audio-context-unavailable');
       let context;
       try {
-        context = new Ctor({ sampleRate: 16000 });
+        if (signal.aborted) throw new Error('cancelled');
+        try {
+          context = new Ctor({ sampleRate: 16000 });
+        } catch (error) {
+          context = new Ctor();
+        }
+        const source = context.createMediaStreamSource(stream);
+        const processor = context.createScriptProcessor(2048, 1, 1);
+        const chunks = [];
+        processor.onaudioprocess = function (event) {
+          chunks.push(new Float32Array(event.inputBuffer.getChannelData(0)));
+        };
+        const sink = context.createGain();
+        sink.gain.value = 0;
+        source.connect(processor);
+        processor.connect(sink);
+        sink.connect(context.destination);
+        return { context, stream, chunks, sampleRate: context.sampleRate, startedAt: Date.now() };
       } catch (error) {
-        context = new Ctor();
+        await releaseRecording({ stream, context });
+        throw error;
       }
-      const source = context.createMediaStreamSource(stream);
-      const processor = context.createScriptProcessor(2048, 1, 1);
-      const chunks = [];
-      processor.onaudioprocess = function (event) {
-        chunks.push(new Float32Array(event.inputBuffer.getChannelData(0)));
-      };
-      const sink = context.createGain();
-      sink.gain.value = 0;
-      source.connect(processor);
-      processor.connect(sink);
-      sink.connect(context.destination);
-      return {
-        context: context,
-        stream: stream,
-        source: source,
-        processor: processor,
-        sink: sink,
-        chunks: chunks,
-        sampleRate: context.sampleRate,
-        startedAt: Date.now(),
-      };
     }
 
     async function endRecording(recorder) {
       const seconds = (Date.now() - recorder.startedAt) / 1000;
-      try {
-        recorder.processor.disconnect();
-        recorder.source.disconnect();
-        recorder.sink.disconnect();
-      } catch (error) {
-        /* already torn down */
-      }
-      recorder.stream.getTracks().forEach(function (track) {
-        track.stop();
-      });
+      await releaseRecording(recorder);
       const total = recorder.chunks.reduce(function (sum, chunk) {
         return sum + chunk.length;
       }, 0);
@@ -2226,11 +2227,6 @@ window.__ModuleLoader__.load({
         merged.set(chunk, offset);
         offset += chunk.length;
       });
-      try {
-        await recorder.context.close();
-      } catch (error) {
-        /* closing an already closed context is fine */
-      }
       const samples = recorder.sampleRate === 16000 ? merged : resample(merged, recorder.sampleRate, 16000);
       return { blob: new Blob([encodeWav(samples, 16000)], { type: 'audio/wav' }), seconds: seconds };
     }
@@ -3196,6 +3192,12 @@ window.__ModuleLoader__.load({
 
     /* ----------------------------------------------------------------- sider */
 
+    /** Some WebViews report 229 on the Enter that commits an IME candidate. */
+    function isComposing(event) {
+      const native = event.nativeEvent || event;
+      return event.isComposing || native.isComposing || native.keyCode === 229;
+    }
+
     function Sider(props) {
       const t = props.t;
       const [query, setQuery] = useState('');
@@ -3465,6 +3467,7 @@ window.__ModuleLoader__.load({
               setQuery(event.target.value);
             },
             onKeyDown: function (event) {
+              if (isComposing(event)) return;
               if (event.key === 'Enter') {
                 event.preventDefault();
                 if (visibleThreads.length > 0) props.onSelect(visibleThreads[0].id);
@@ -3732,6 +3735,7 @@ window.__ModuleLoader__.load({
       };
       /** 把 Tab / Shift+Tab 限制在对话框内，避免焦点跑到背后的页面上。 */
       const onDialogKeyDown = function (event) {
+        if (isComposing(event)) return;
         if (event.key === 'Escape') {
           event.stopPropagation();
           props.onCancel();
@@ -3773,7 +3777,7 @@ window.__ModuleLoader__.load({
               setDraft(event.target.value);
             },
             onKeyDown: function (event) {
-              if (event.key !== 'Enter') return;
+              if (event.key !== 'Enter' || isComposing(event)) return;
               event.preventDefault();
               save();
             },
@@ -3835,6 +3839,7 @@ window.__ModuleLoader__.load({
         props.onSave(trimmed);
       };
       const onDialogKeyDown = function (event) {
+        if (isComposing(event)) return;
         if (event.key === 'Escape') {
           event.stopPropagation();
           props.onCancel();
@@ -4074,12 +4079,13 @@ window.__ModuleLoader__.load({
               'div',
               { className: 'cd-files' },
               props.attachments.map(function (file) {
+                const removeLabel = t('file.remove').replace('{name}', file.name);
                 if (file.kind === 'image') {
                   return h(ImageChip, {
                     key: file.id,
                     imageId: file.imageId,
                     name: file.name,
-                    removeLabel: t('action.delete'),
+                    removeLabel: removeLabel,
                     onRemove: function () {
                       props.onRemoveFile(file.id);
                     },
@@ -4089,14 +4095,15 @@ window.__ModuleLoader__.load({
                   'span',
                   { key: file.id, className: 'cd-chip', title: file.name },
                   h(Icon, { name: 'file', size: 13 }),
-                  h('span', { className: 'cd-chip-name' }, file.name),
+                  h('span', { className: 'cd-chip-name' },
+                    file.loading ? t('file.reading').replace('{name}', file.name) : file.name),
                   h(
                     'button',
                     {
                       type: 'button',
                       className: 'cd-chip-x',
-                      title: t('action.delete'),
-                      'aria-label': t('action.delete'),
+                      title: removeLabel,
+                      'aria-label': removeLabel,
                       onClick: function () {
                         props.onRemoveFile(file.id);
                       },
@@ -4121,8 +4128,7 @@ window.__ModuleLoader__.load({
               props.onChange(event.target.value);
             },
             onKeyDown: function (event) {
-              if (event.key !== 'Enter' || event.shiftKey) return;
-              if (event.nativeEvent && event.nativeEvent.isComposing) return;
+              if (event.key !== 'Enter' || event.shiftKey || isComposing(event)) return;
               event.preventDefault();
               submit();
             },
@@ -4215,7 +4221,7 @@ window.__ModuleLoader__.load({
                 title: props.recording ? t('action.voiceStop') : t('action.voice'),
                 'aria-label': props.recording ? t('action.voiceStop') : t('action.voice'),
                 'aria-pressed': props.recording ? 'true' : 'false',
-                disabled: props.transcribing,
+                disabled: props.voiceBusy,
                 onClick: function () {
                   props.onVoice();
                 },
@@ -4244,7 +4250,7 @@ window.__ModuleLoader__.load({
                     title: t('action.send'),
                     'aria-label': t('action.send'),
                     disabled:
-                      (props.value.trim() === '' && props.attachments.length === 0) || props.transcribing,
+                      (props.value.trim() === '' && props.attachments.length === 0) || props.inputBusy,
                     onClick: submit,
                   },
                   h(Icon, { name: 'arrowUp', size: 18 }),
@@ -4303,10 +4309,17 @@ window.__ModuleLoader__.load({
       const [drawerOpen, setDrawerOpen] = useState(false);
       const [drawerClosing, setDrawerClosing] = useState(false);
       const [copiedId, setCopiedId] = useState(null);
-      const [attachments, setAttachments] = useState([]);
+      // Only lightweight references live here. Keep in-flight reads with their
+      // original draft, even if the user changes conversation before they finish.
+      const [draftFiles, setDraftFiles] = useState([]);
+      const draftFilesRef = useRef([]);
+      const changeFiles = useCallback(function (update) {
+        const next = update(draftFilesRef.current);
+        draftFilesRef.current = next;
+        setDraftFiles(next);
+      }, []);
       const [toast, setToast] = useState(null);
-      const [recording, setRecording] = useState(false);
-      const [transcribing, setTranscribing] = useState(false);
+      const [voicePhase, setVoicePhase] = useState(null);
       const [selecting, setSelecting] = useState(false);
       const [selectedIds, setSelectedIds] = useState([]);
       const [renameTarget, setRenameTarget] = useState(null);
@@ -4341,7 +4354,7 @@ window.__ModuleLoader__.load({
       modelChoiceRef.current = modelChoice;
       const textareaRef = useRef(null);
       const abortRef = useRef(null);
-      const recorderRef = useRef(null);
+      const voiceTaskRef = useRef(null);
       const toastTimerRef = useRef(null);
       const saveTimerRef = useRef(null);
       const undoTimerRef = useRef(null);
@@ -4383,6 +4396,11 @@ window.__ModuleLoader__.load({
       }, []);
 
       const draftKey = activeId === null ? DRAFT_NEW : activeId;
+      const attachments = draftFiles.filter((file) => file.draftKey === draftKey);
+      const recording = voicePhase === 'recording';
+      const ownsVoice = voiceTaskRef.current?.draftKey === draftKey;
+      const transcribing = ownsVoice && voicePhase === 'transcribing';
+      const inputBusy = ownsVoice || attachments.some((file) => file.loading);
       const draft = drafts[draftKey] === undefined ? '' : drafts[draftKey];
       const setDraftFor = useCallback(function (key, value) {
         setDrafts(function (previous) {
@@ -4395,7 +4413,7 @@ window.__ModuleLoader__.load({
           return next;
         });
       }, []);
-      /** 输入框默认写当前会话；异步回调（如转写）也总能落到最新会话上。 */
+      /** 同步输入跟随当前会话，异步任务保留启动时的草稿键。 */
       const draftKeyRef = useRef(draftKey);
       draftKeyRef.current = draftKey;
       const setDraft = useCallback(
@@ -4775,18 +4793,7 @@ window.__ModuleLoader__.load({
         function () {
           return function () {
             if (abortRef.current) abortRef.current.abort();
-            if (recorderRef.current) {
-              const recorder = recorderRef.current;
-              recorderRef.current = null;
-              try {
-                recorder.stream.getTracks().forEach(function (track) {
-                  track.stop();
-                });
-                recorder.context.close();
-              } catch (error) {
-                /* teardown races are harmless */
-              }
-            }
+            draftFilesRef.current = [];
             if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
             if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
             if (drawerTimerRef.current) clearTimeout(drawerTimerRef.current);
@@ -5221,7 +5228,7 @@ window.__ModuleLoader__.load({
       const send = useCallback(
         function () {
           const text = draft.trim();
-          if ((text === '' && attachments.length === 0) || pending) return;
+          if ((text === '' && attachments.length === 0) || pending || inputBusy) return;
           const targetId = activeId || newId('c');
           const stamp = Date.now();
           const files = [];
@@ -5272,11 +5279,11 @@ window.__ModuleLoader__.load({
             });
           });
           setActiveId(targetId);
-          setDraftFor(activeId === null ? DRAFT_NEW : activeId, '');
-          setAttachments([]);
+          setDraftFor(draftKey, '');
+          changeFiles((all) => all.filter((file) => file.draftKey !== draftKey));
           runAssistant(targetId, history, newId('a'), thinking, search);
         },
-        [draft, attachments, pending, activeId, threads, runAssistant, t, thinking, search, setDraftFor],
+        [draft, draftKey, attachments, inputBusy, pending, activeId, threads, runAssistant, t, thinking, search, setDraftFor, changeFiles],
       );
 
       const stop = useCallback(function () {
@@ -5392,138 +5399,142 @@ window.__ModuleLoader__.load({
         }
       };
 
+      const removeFile = useCallback(function (id) {
+        changeFiles((all) => all.filter((file) => file.id !== id));
+      }, [changeFiles]);
+
       const pickFiles = useCallback(
         async function (fileList) {
-          const picked = Array.prototype.slice.call(fileList);
-          for (const file of picked) {
-            if (attachments.length >= ATTACHMENT_LIMIT) {
+          const used = draftFilesRef.current.filter((file) => file.draftKey === draftKey).length;
+          const batch = [];
+          for (const file of Array.from(fileList)) {
+            if (used + batch.length >= ATTACHMENT_LIMIT) {
               showToast(t('toast.fileLimit'));
               break;
             }
-            if (typeof file.type === 'string' && file.type.indexOf('image/') === 0) {
-              if (file.size > IMAGE_FILE_LIMIT) {
-                showToast(t('toast.imageTooLarge'));
-                continue;
-              }
-              const blob = await prepareImageBlob(file);
-              const imageId = newId('img');
-              await putImage(imageId, blob);
-              setAttachments(function (previous) {
-                if (previous.length >= ATTACHMENT_LIMIT) return previous;
-                return previous.concat({ id: newId('f'), kind: 'image', name: file.name, imageId: imageId });
-              });
+            const image = typeof file.type === 'string' && file.type.startsWith('image/');
+            if (file.size > (image ? IMAGE_FILE_LIMIT : TEXT_FILE_LIMIT)) {
+              showToast(t(image ? 'toast.imageTooLarge' : 'toast.fileTooLarge'));
               continue;
             }
-            if (file.size > TEXT_FILE_LIMIT) {
-              showToast(t('toast.fileTooLarge'));
-              continue;
-            }
-            let content = '';
+            const slot = { id: newId('f'), draftKey: draftKey, name: file.name, loading: true };
+            batch.push({ file, image, slot });
+          }
+          if (!batch.length) return;
+          // Reserve the slots synchronously, including across overlapping selections.
+          changeFiles((all) => all.concat(batch.map((entry) => entry.slot)));
+          for (const { file, image, slot } of batch) {
+            if (!draftFilesRef.current.includes(slot)) continue;
             try {
-              content = await file.text();
+              const content = image ? await prepareImageBlob(file) : await file.text();
+              if (!draftFilesRef.current.includes(slot)) continue;
+              if (!image && content.includes('\u0000')) throw new Error('binary');
+              const id = newId(image ? 'img' : 'file');
+              if (image) await putImage(id, content);
+              else await putStoredFile(id, content);
+              if (!draftFilesRef.current.includes(slot)) continue;
+              const ready = image
+                ? { kind: 'image', imageId: id }
+                : { size: content.length, text: '', fileId: id };
+              changeFiles((all) => all.map((item) => item === slot ? { ...slot, loading: false, ...ready } : item));
             } catch (error) {
-              showToast(t('toast.fileUnsupported'));
-              continue;
+              if (!draftFilesRef.current.includes(slot)) continue;
+              removeFile(slot.id);
+              if (draftKey === draftKeyRef.current) {
+                showToast(t(image ? 'toast.imageUnsupported' : 'toast.fileUnsupported'));
+              }
             }
-            if (content.indexOf('\u0000') >= 0) {
-              showToast(t('toast.fileUnsupported'));
-              continue;
-            }
-            const fileId = newId('file');
-            await putStoredFile(fileId, content);
-            setAttachments(function (previous) {
-              if (previous.length >= ATTACHMENT_LIMIT) return previous;
-              return previous.concat({
-                id: newId('f'),
-                name: file.name,
-                size: content.length,
-                text: '',
-                fileId: fileId,
-              });
-            });
           }
         },
-        [attachments.length, showToast, t],
+        [draftKey, changeFiles, removeFile, showToast, t],
       );
 
-      const removeFile = function (id) {
-        setAttachments(function (previous) {
-          return previous.filter(function (file) {
-            return file.id !== id;
-          });
-        });
-      };
+      const cancelVoice = useCallback(function () {
+        const task = voiceTaskRef.current;
+        if (!task) return;
+        voiceTaskRef.current = null;
+        task.controller.abort();
+        if (task.recorder) releaseRecording(task.recorder);
+        setVoicePhase(null);
+      }, []);
 
-      const transcribe = useCallback(
-        async function (blob, seconds) {
-          if (seconds < 0.5) {
-            showToast(t('toast.tooShort'));
+      useEffect(function () {
+        return cancelVoice;
+      }, [cancelVoice]);
+
+      useEffect(function () {
+        const task = voiceTaskRef.current;
+        // Once recording has stopped, an in-flight transcript can finish in its
+        // own draft. Never carry a live microphone into another conversation.
+        if (task && task.draftKey !== draftKey && voicePhase !== 'transcribing') cancelVoice();
+      }, [draftKey, voicePhase, cancelVoice]);
+
+      const toggleVoice = useCallback(
+        async function () {
+          const current = voiceTaskRef.current;
+          if (current === null) {
+            const task = { draftKey, controller: new AbortController(), recorder: null };
+            voiceTaskRef.current = task;
+            setVoicePhase('starting');
+            try {
+              task.recorder = await beginRecording(task.controller.signal);
+              if (task.controller.signal.aborted) {
+                releaseRecording(task.recorder);
+                return;
+              }
+              setVoicePhase('recording');
+            } catch (error) {
+              if (task.controller.signal.aborted) return;
+              cancelVoice();
+              showToast(t('toast.micDenied'));
+            }
             return;
           }
-          setTranscribing(true);
+          if (!current.recorder) return;
+          const recorder = current.recorder;
+          current.recorder = null;
+          const signal = current.controller.signal;
+          setVoicePhase('transcribing');
           try {
-            const response = await fetch(`${API}/transcribe?lang=zh`, {
+            const result = await endRecording(recorder);
+            if (signal.aborted) return;
+            if (result.seconds < 0.5) {
+              showToast(t('toast.tooShort'));
+              return;
+            }
+            const response = await fetch(API + '/transcribe?lang=' + localeId, {
               method: 'POST',
               headers: { 'content-type': 'audio/wav' },
-              body: blob,
+              body: result.blob,
+              signal,
             });
-            const body = await response.json().catch(function () {
-              return {};
-            });
+            const body = await response.json().catch(() => ({}));
+            if (signal.aborted) return;
             if (!response.ok) throw new Error(body.message || body.error || 'asr-failed');
             const text = typeof body.text === 'string' ? body.text.trim() : '';
             if (text === '') {
               showToast(t('toast.emptyTranscript'));
               return;
             }
-            setDraft(function (current) {
-              return current.trim() === '' ? text : `${current}${text}`;
-            });
+            setDraftFor(current.draftKey, (value) => value.trim() === '' ? text : value + text);
           } catch (error) {
+            if (signal.aborted) return;
             const detail = error && error.message && error.message !== 'asr-failed' ? error.message : '';
-            showToast(detail === '' ? t('toast.asrFailed') : `${t('toast.asrFailed')}：${detail}`);
+            showToast(detail === '' ? t('toast.asrFailed') : t('toast.asrFailed') + '：' + detail);
           } finally {
-            setTranscribing(false);
-          }
-        },
-        [showToast, t],
-      );
-
-      const toggleVoice = useCallback(
-        async function () {
-          if (transcribing) return;
-          if (recorderRef.current !== null) {
-            const recorder = recorderRef.current;
-            recorderRef.current = null;
-            setRecording(false);
-            let result;
-            try {
-              result = await endRecording(recorder);
-            } catch (error) {
-              showToast(t('toast.asrFailed'));
-              return;
+            if (voiceTaskRef.current === current) {
+              voiceTaskRef.current = null;
+              setVoicePhase(null);
             }
-            transcribe(result.blob, result.seconds);
-            return;
-          }
-          try {
-            recorderRef.current = await beginRecording();
-            setRecording(true);
-          } catch (error) {
-            recorderRef.current = null;
-            setRecording(false);
-            showToast(t('toast.micDenied'));
           }
         },
-        [transcribing, transcribe, showToast, t],
+        [draftKey, localeId, setDraftFor, cancelVoice, showToast, t],
       );
 
       const startNew = function () {
         if (abortRef.current) abortRef.current.abort();
         setPending(false);
         setActiveId(null);
-        setDraftFor(DRAFT_NEW, '');
-        setAttachments([]);
         closeDrawer();
         setTimeout(function () {
           if (textareaRef.current) textareaRef.current.focus();
@@ -5539,7 +5550,6 @@ window.__ModuleLoader__.load({
         setPending(false);
         setActiveId(id);
         closeDrawer();
-        setAttachments([]);
       };
 
       /** 删除立即落盘：切走面板会卸载本页，不能等防抖任务。 */
@@ -5547,6 +5557,8 @@ window.__ModuleLoader__.load({
         function (ids) {
           if (ids.length === 0) return;
           if (ids.includes(activeId)) stop();
+          if (ids.includes(voiceTaskRef.current?.draftKey)) cancelVoice();
+          changeFiles((all) => all.filter((file) => !ids.includes(file.draftKey)));
           const next = threads.filter(function (thread) {
             return ids.indexOf(thread.id) < 0;
           });
@@ -5564,7 +5576,7 @@ window.__ModuleLoader__.load({
             return removed ? kept : previous;
           });
         },
-        [threads, activeId, saveNow, stop],
+        [threads, activeId, saveNow, stop, changeFiles, cancelVoice],
       );
 
       /** 删除一律先弹二次确认，确认后才真正丢弃（不可恢复）。 */
@@ -5591,13 +5603,14 @@ window.__ModuleLoader__.load({
           if (removed.length === 0) return;
           // 只保留最近一次删除的撤销快照：再删一次，上一次就过期了。
           if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
-          setUndoDelete({ threads: removed, drafts: removedDrafts, activeId: activeId });
+          const files = draftFiles.filter((file) => ids.includes(file.draftKey) && !file.loading);
+          setUndoDelete({ threads: removed, drafts: removedDrafts, files: files, activeId: activeId });
           undoTimerRef.current = setTimeout(function () {
             undoTimerRef.current = null;
             setUndoDelete(null);
           }, UNDO_MS);
         },
-        [deleteTarget, threads, drafts, activeId, dropThreads],
+        [deleteTarget, threads, drafts, draftFiles, activeId, dropThreads],
       );
 
       /** 8 秒内点「撤销」：恢复会话、草稿；如果被删的是当时打开的会话就重新打开它。 */
@@ -5615,13 +5628,14 @@ window.__ModuleLoader__.load({
           setThreads(next);
           setActiveId(nextActive);
           saveNow(next, nextActive);
+          if (snapshot.files.length) changeFiles((all) => all.concat(snapshot.files));
           if (Object.keys(snapshot.drafts).length > 0) {
             setDrafts(function (previous) {
               return Object.assign({}, previous, snapshot.drafts);
             });
           }
         },
-        [undoDelete, threads, activeId, saveNow],
+        [undoDelete, threads, activeId, saveNow, changeFiles],
       );
 
       const renameThread = useCallback(
@@ -5956,15 +5970,18 @@ window.__ModuleLoader__.load({
 
       const deleteAllConversations = useCallback(
         function () {
-          if (abortRef.current) abortRef.current.abort();
-          setPending(false);
+          stop();
+          cancelVoice();
           setThreads([]);
           setActiveId(null);
           setDrafts({});
+          changeFiles(() => []);
+          setUndoDelete(null);
+          if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
           saveNow([], null);
           saveDraftsNow({});
         },
-        [saveNow, saveDraftsNow],
+        [saveNow, saveDraftsNow, changeFiles, cancelVoice, stop],
       );
 
       const collapsed = !wide || !sidebarOpen;
@@ -6189,6 +6206,7 @@ window.__ModuleLoader__.load({
               setFindIndex(0);
             },
             onKeyDown: function (event) {
+              if (isComposing(event)) return;
               if (event.key === 'Enter') {
                 event.preventDefault();
                 stepFind(event.shiftKey ? -1 : 1);
@@ -6882,7 +6900,8 @@ window.__ModuleLoader__.load({
                 onRemoveFile: removeFile,
                 onVoice: toggleVoice,
                 recording: recording,
-                transcribing: transcribing,
+                inputBusy: inputBusy,
+                voiceBusy: voicePhase !== null && !recording,
               }),
             ),
             transcribing || !statsEmpty

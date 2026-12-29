@@ -392,6 +392,7 @@ function mount(storageSeed, options) {
     TextEncoder,
     URL,
     navigator: options?.navigator || {},
+    Date: options?.Date || Date,
   };
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
@@ -730,8 +731,141 @@ async function testTurns() {
   console.log('PASS: reading earlier messages during a stream and detecting unexpected EOF');
 }
 
+function pickFiles(files) {
+  byClass(rerender(), 'cd-file-input')[0].props.onChange({ target: { files, value: '' } });
+}
+
+async function testDrafts() {
+  const calls = [];
+  const session = mount({}, {
+    fetch: chatFetch((payload) => {
+      calls.push(payload);
+      return streamResponse('{"type":"text","text":"好"}\n{"type":"done"}\n');
+    }),
+  });
+  renderPanel(session);
+  const select = (index) => click(byClass(rerender(), 'cd-item')[index]);
+  const textFile = (name, text) => ({ name, type: 'text/plain', size: 10, text });
+  const chipNames = () => byClass(byClass(rerender(), 'cd-composer')[0], 'cd-chip-name').map(textOf);
+  const composition = { key: 'Enter', nativeEvent: { keyCode: 229 }, preventDefault() {} };
+  byClass(rerender(), 'cd-ta')[0].props.onChange({ target: { value: '拼音选词' } });
+  byClass(rerender(), 'cd-ta')[0].props.onKeyDown(composition);
+  byClass(rerender(), 'cd-filter-input')[0].props.onKeyDown({ ...composition, nativeEvent: { isComposing: true } });
+  await settle();
+  assert(!calls.length && byClass(rerender(), 'cd-ta')[0].props.value === '拼音选词',
+    'confirming IME input neither sends the draft nor selects a conversation');
+  select(0);
+  let finishRead;
+  pickFiles([textFile('慢文件.txt', () => new Promise((resolve) => { finishRead = resolve; }))]);
+  byClass(rerender(), 'cd-ta')[0].props.onChange({ target: { value: '问题 A' } });
+  const enter = () => byClass(rerender(), 'cd-ta')[0].props.onKeyDown({ key: 'Enter', preventDefault() {} });
+  enter();
+  await settle();
+  assert(!calls.length && byClass(rerender(), 'cd-send')[0].props.disabled,
+    'neither Enter nor the send button can omit a file still being read');
+  select(1);
+  finishRead('仅属于 A');
+  await settle();
+  assert(chipNames().length === 0, 'a slow attachment never lands in the next conversation');
+  sendText('问题 B');
+  await settle();
+  assert(!JSON.stringify(calls[0]).includes('仅属于 A'), 'the second request excludes the first attachment');
+  click(byClass(rerender(), 'cd-item').find((item) => textOf(item).includes('防抖函数')));
+  assert(chipNames().join() === '慢文件.txt', 'switching back restores the attachment');
+  enter();
+  await settle();
+  assert(calls[1].messages.at(-1).text.includes('仅属于 A'), 'the original draft sends its file');
+  assert(!chipNames().length, 'sending clears that draft');
+
+  let completeCancelled;
+  pickFiles([textFile('不发送.txt', () => new Promise((resolve) => { completeCancelled = resolve; }))]);
+  click(byClass(byClass(rerender(), 'cd-composer')[0], 'cd-chip-x')[0]);
+  completeCancelled('已取消');
+  await settle();
+  assert(!chipNames().length, 'removing a pending file cannot resurrect its chip');
+  pickFiles([textFile('可撤销.txt', async () => '保留')]);
+  await settle();
+  click(byClass(rerender(), 'cd-item-menu')[0]);
+  click(menuItems(rerender())[5]);
+  click(byClass(rerender(), 'cd-confirm-pill-danger')[0]);
+  assert(!chipNames().length, 'deletion does not transfer draft attachments to a new chat');
+  click(byClass(rerender(), 'cd-undo-btn')[0]);
+  assert(chipNames().join() === '可撤销.txt', 'undo restores the deleted attachment draft');
+  click(byClass(byClass(rerender(), 'cd-composer')[0], 'cd-chip-x')[0]);
+
+  let reads = 0;
+  const files = Array.from({ length: 51 }, (_, i) => textFile(i + '.txt', async () => { reads++; return 'ok'; }));
+  pickFiles(files.slice(0, 30));
+  pickFiles(files.slice(30));
+  await settle();
+  assert(reads === 50 && chipNames().length === 50, 'concurrent selections reserve slots before reading file bodies');
+  assert(chipNames().every((name, i) => name === i + '.txt'), 'mixed read speeds preserve selection order');
+  assert(textOf(byClass(rerender(), 'cd-toast')[0]).includes('50'), 'the file limit is visible');
+  unmount();
+  console.log('PASS: draft attachments, pending reads, selection order and the 50-file limit');
+}
+
+async function testVoice() {
+  let now = 1700000000000;
+  let finishAsr;
+  let stopped = 0;
+  let closed = 0;
+  const stream = { getTracks: () => [{ stop() { stopped++; } }] };
+  const node = { connect() {}, disconnect() {}, gain: {} };
+  const mediaDevices = { getUserMedia: async () => stream };
+  class AudioContext {
+    sampleRate = 16000;
+    createMediaStreamSource() { return node; }
+    createScriptProcessor() { return node; }
+    createGain() { return node; }
+    async close() { closed++; }
+  }
+  const session = mount({}, {
+    AudioContext,
+    Date: class extends Date { static now() { return now; } },
+    navigator: { mediaDevices },
+    fetch: async (url) => {
+      if (url.startsWith('/chat-replica/transcribe')) return new Promise((resolve) => { finishAsr = resolve; });
+      return { ok: true, json: async () => ({}) };
+    },
+  });
+  renderPanel(session);
+  const mic = () => collect(rerender(), (n) => n.props?.title === '语音输入')[0];
+  const select = (index) => click(byClass(rerender(), 'cd-item')[index]);
+  const field = () => byClass(rerender(), 'cd-ta')[0];
+  select(0);
+  click(mic());
+  await settle();
+  now += 1200;
+  click(byClass(rerender(), 'cd-mic-live')[0]);
+  await settle();
+  select(1);
+  field().props.onChange({ target: { value: '其他草稿' } });
+  finishAsr({ ok: true, json: async () => ({ text: '转写结果' }) });
+  await settle();
+  assert(field().props.value === '其他草稿', 'late speech recognition does not append to the wrong draft');
+  select(0);
+  assert(field().props.value === '转写结果', 'speech returns to the draft that started recording');
+  click(mic());
+  await settle();
+  select(1);
+  await settle();
+  assert(stopped === 2 && closed === 2, 'leaving the recording conversation releases the microphone');
+  let grant;
+  mediaDevices.getUserMedia = () => new Promise((resolve) => { grant = resolve; });
+  click(mic());
+  select(0);
+  grant(stream);
+  await settle();
+  assert(stopped === 3 && !byClass(rerender(), 'cd-mic-live').length, 'late microphone permission cannot revive recording');
+  unmount();
+  console.log('PASS: voice draft ownership and microphone cleanup on navigation');
+}
+
 async function main() {
   await testTurns();
+  await testDrafts();
+  await testVoice();
   /* --- 1. every row carries a three-dot menu ------------------------------ */
   {
     const session = mount();
