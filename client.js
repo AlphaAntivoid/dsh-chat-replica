@@ -179,7 +179,7 @@ window.__ModuleLoader__.load({
       'stats.cache': '缓存命中 {percent}%',
       'stats.sessionTitle': '会话统计',
       'stats.tokensTitle': 'Token 用量',
-      'stats.summary': '{rounds} 轮 · {messages} 条',
+      'stats.messages': '{count} 条',
       'stats.modelTime': '模型用时',
       'stats.toolTime': '工具调用用时',
       'stats.ttft': '首 token 平均（TTFT）',
@@ -389,11 +389,13 @@ window.__ModuleLoader__.load({
       'action.retry': 'Retry',
       'greeting': 'What can I help you with today?',
       'stats.rounds': '{count} rounds',
+      'stats.rounds.one': '{count} round',
       'stats.tokens': '{count} tok',
       'stats.cache': 'Cache hit {percent}%',
       'stats.sessionTitle': 'Session stats',
       'stats.tokensTitle': 'Token usage',
-      'stats.summary': '{rounds} rounds · {messages} messages',
+      'stats.messages': '{count} messages',
+      'stats.messages.one': '{count} message',
       'stats.modelTime': 'Model time',
       'stats.toolTime': 'Tool time',
       'stats.ttft': 'First token avg (TTFT)',
@@ -506,6 +508,7 @@ window.__ModuleLoader__.load({
       'search.running': 'Searching the web…',
       'search.failed': 'Web search is unavailable',
       'search.count': 'Read {count} web pages',
+      'search.count.one': 'Read {count} web page',
       'search.placeholder': 'Search conversations',
       'search.clear': 'Clear',
       'search.empty': 'No matching conversations',
@@ -4222,7 +4225,7 @@ window.__ModuleLoader__.load({
                   props.onOpenModel();
                 },
               },
-              h('span', { className: 'cd-model-chip-name' }, props.modelLabel),
+              h('span', { className: 'cd-model-chip-name', title: props.modelLabel }, props.modelLabel),
               h(Icon, { name: 'chevronDown', size: 14 }),
             ),
             h('input', {
@@ -4458,6 +4461,10 @@ window.__ModuleLoader__.load({
       );
 
       const dict = localeId === 'en' ? en : zh;
+      const countLabel = function (key, count) {
+        const label = count === 1 && dict[key + '.one'] ? dict[key + '.one'] : dict[key];
+        return label.replace('{count}', String(count));
+      };
       const t = useCallback(
         function (key) {
           return dict[key] === undefined ? key : dict[key];
@@ -6042,7 +6049,7 @@ window.__ModuleLoader__.load({
                 setUsagePanel({ kind: 'session' });
               },
             },
-            t('stats.rounds').replace('{count}', String(threadStats.rounds)),
+            countLabel('stats.rounds', threadStats.rounds),
           ),
         );
       }
@@ -6191,7 +6198,7 @@ window.__ModuleLoader__.load({
             'summary',
             null,
             h(Icon, { name: 'globe', size: 13 }),
-            h('span', null, t('search.count').replace('{count}', String(sources.length))),
+            h('span', null, countLabel('search.count', sources.length)),
           ),
           h(
             'div',
@@ -6414,9 +6421,7 @@ window.__ModuleLoader__.load({
           );
         };
         if (kind === 'session' && threadStats !== null) {
-          summary = t('stats.summary')
-            .replace('{rounds}', String(threadStats.rounds))
-            .replace('{messages}', String(threadStats.messages));
+          summary = countLabel('stats.rounds', threadStats.rounds) + ' · ' + countLabel('stats.messages', threadStats.messages);
           body = renderRows([
             [
               t('stats.modelTime'),
@@ -7164,7 +7169,6 @@ window.__ModuleLoader__.load({
 .cd-main{position:relative;box-sizing:border-box;display:flex;flex:1;flex-direction:column;min-width:0;min-height:0}
 .cd-header{box-sizing:border-box;display:flex;flex-shrink:0;align-items:center;height:60px;padding:12px 150px 0 10px;background:var(--dsw-alias-bg-base)}
 .cd-header-pill{padding-right:188px}
-@media (max-width:767px){.cd-header-pill{padding-left:64px}}
 .cd-header-title{max-width:480px;overflow:hidden;padding:8px 12px;border:none;border-radius:10px;background:transparent;font:500 14px/22px var(--dsw-font-family);color:var(--dsw-alias-label-primary);white-space:nowrap;text-overflow:ellipsis;cursor:pointer;text-align:left}
 .cd-header-title:hover{background:var(--dsw-alias-interactive-bg-hover)}
 .cd-header-spacer{flex:1;min-width:0}
@@ -7252,7 +7256,7 @@ window.__ModuleLoader__.load({
 .cd-composer-home{box-shadow:0 4px 12px rgba(0,0,0,.02),0 2px 2px rgba(72,104,178,.01),0 30px 60px rgba(72,104,178,.03)}
 .cd-composer-session{box-shadow:0 4px 10px rgba(0,0,0,.02),0 2px 4px rgba(0,0,0,.04)}
 [data-ds-dark-theme] .cd-composer-home{box-shadow:none}
-.cd-files{display:flex;flex-wrap:wrap;gap:8px;padding:12px 12px 0}
+.cd-files{display:flex;flex-wrap:wrap;gap:8px;max-height:min(160px,25vh);overflow-y:auto;overscroll-behavior:contain;padding:12px 12px 0}
 .cd-chip{display:inline-flex;align-items:center;gap:6px;max-width:100%;height:28px;padding:0 6px 0 8px;border:1px solid var(--dsw-alias-border-l2);border-radius:9px;background:var(--dsw-alias-bg-layer-3);color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px}
 .cd-chip-static{padding-right:8px}
 .cd-chip-name{max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -7262,13 +7266,13 @@ window.__ModuleLoader__.load({
 .cd-ta{box-sizing:border-box;display:block;width:100%;min-height:60px;max-height:336px;margin:0;padding:12px 12px 0 16px;border:none;outline:none;background:transparent;color:var(--dsw-alias-label-primary);caret-color:var(--dsw-alias-brand-text);font:inherit;line-height:inherit;resize:none;overflow-y:auto;overscroll-behavior:contain;word-break:break-word;white-space:pre-wrap}
 .cd-ta::placeholder{color:var(--dsw-alias-label-caption);user-select:none}
 .cd-fn-row{display:flex;align-items:center;gap:8px;margin-top:4px;padding:12px}
-.cd-toggles{display:flex;flex:1;align-items:center;gap:10px;min-width:0}
+.cd-toggles{display:flex;flex:0 0 auto;align-items:center;gap:10px}
 .cd-toggle{display:inline-flex;flex-shrink:0;align-items:center;justify-content:center;width:44px;height:34px;padding:0;border:1px solid var(--dsw-alias-border-l2);border-radius:18px;background-color:transparent;color:var(--dsw-alias-label-primary);font-family:inherit;font-size:13px;font-weight:500;line-height:20px;white-space:nowrap;cursor:pointer;user-select:none;transition:border-color .2s,background-color .2s}
 .cd-toggle:hover{background-color:var(--dsw-alias-interactive-bg-hover)}
 .cd-toggle-on{background-color:var(--dsw-alias-button-ghost-active-fill);border-color:var(--dsw-alias-button-ghost-active-border);color:var(--dsw-alias-brand-text)}
 .cd-toggle-on:hover{background-color:var(--dsw-alias-button-ghost-active-hover)}
 .cd-toggle:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
-.cd-right{display:flex;flex-shrink:0;align-items:center;gap:4px;margin-left:auto}
+.cd-right{display:flex;min-width:0;align-items:center;gap:4px;margin-left:auto}
 .cd-file-input{display:none}
 .cd-send{display:flex;flex-shrink:0;align-items:center;justify-content:center;width:34px;height:34px;margin-left:6px;padding:0;border:none;border-radius:50%;background:var(--dsw-alias-button-primary-fill);color:var(--dsw-static-neutral-bluish-00,#fff);cursor:pointer;transition:background-color .2s}
 .cd-send:hover:not(:disabled){background:var(--dsw-alias-button-primary-hover)}
@@ -7400,6 +7404,17 @@ mark.cd-mark{padding:0 1px;border-radius:3px;background:color-mix(in srgb,var(--
 .cd-model-chip{box-sizing:border-box;display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:210px;height:28px;padding:0 8px;border:1px solid var(--dsw-alias-border-l2);border-radius:9px;background:transparent;color:var(--dsw-alias-label-secondary);font:12px/16px var(--dsw-font-family);cursor:pointer}
 .cd-model-chip:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
 .cd-model-chip-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cd-model-chip svg{flex-shrink:0}
+/* Keep the controls tappable and let only the model name shrink. */
+@media (max-width:439px){
+  .cd-fn-row{gap:6px;padding:8px}
+  .cd-toggles{gap:4px}
+  .cd-toggle{width:34px}
+  .cd-right{gap:2px}
+  .cd-send{margin-left:2px}
+  .cd-model-chip{gap:2px;padding:0 5px}
+}
+@media (max-height:600px){.cd-ta{max-height:30vh}.cd-files{max-height:20vh}}
 .cd-model-layer{position:absolute;inset:0;z-index:30;pointer-events:none}
 .cd-model-mask{position:fixed;inset:0;pointer-events:auto}
 .cd-model-menu{position:absolute;left:10px;bottom:calc(100% - 4px);z-index:31;box-sizing:border-box;display:flex;flex-direction:column;width:250px;max-height:min(420px,72vh);overflow-y:auto;padding:5px;border:1px solid var(--dsw-alias-border-l2);border-radius:14px;background:var(--dsw-alias-bg-overlay,var(--dsw-alias-bg-layer-2));box-shadow:0 16px 40px rgba(0,0,0,.28);pointer-events:auto}

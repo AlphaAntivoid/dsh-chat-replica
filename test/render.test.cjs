@@ -429,6 +429,7 @@ function mount(storageSeed, options) {
 
   return {
     registered,
+    locale: options?.locale ? { getSnapshot: () => ({ active: options.locale }), subscribe: () => () => {} } : null,
     storage,
     timerDelays,
     /** Dispatch a window-level event, e.g. the Ctrl+F / Escape listeners. */
@@ -444,7 +445,7 @@ function renderPanel(session) {
   renderRoot = {
     element: React.createElement(ChatReplica, {
       getTheme: () => null,
-      getLocale: () => null,
+      getLocale: () => session.locale,
       getWorkspace: () => null,
     }),
   };
@@ -729,6 +730,16 @@ async function testTurns() {
     unmount();
   }
   console.log('PASS: reading earlier messages during a stream and detecting unexpected EOF');
+  {
+    const session = mount({}, { locale: 'en-US' });
+    click(byClass(renderPanel(session), 'cd-item')[0]);
+    const rounds = byClass(rerender(), 'cd-stats-btn')[0];
+    assert(textOf(rounds) === '1 round', 'the English counter uses the singular for one round');
+    click(rounds);
+    assert(textOf(byClass(rerender(), 'cd-usage-summary')[0]) === '1 round · 2 messages',
+      'the English details use the same round count as the status bar');
+    unmount();
+  }
 }
 
 function pickFiles(files) {
