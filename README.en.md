@@ -68,7 +68,7 @@ Light theme:
 
 - Conversation sidebar grouped by Today / Yesterday / Previous 7 days / Previous 30 days, persisted locally; the `☰` capsule opens the drawer and `＋` starts a new conversation
 - Conversation search filters titles and message bodies; Enter opens the first match, while Esc or the clear button in the field restores the full list
-- Each conversation keeps its own text draft across panel reloads. Unsent attachments stay with the draft while the panel is open. Select them again after closing it.
+- Draft text and unsent attachments stay with their conversation across panel reloads and DSH restarts. Drafts store filenames and local references. File contents and images live in IndexedDB. If a read was interrupted or the local data is gone, remove the attachment marked “Missing” and reattach it or send without it.
 - Changing conversations stops the microphone. A transcript already in progress returns to the draft that started the recording.
 - Keyboard support: arrow keys / Home / End navigate the menu, F2 renames and Delete deletes a focused conversation, and Tab stays inside dialogs with focus restored on close
 - Every message carries its local time (`HH:MM`), shown with the action buttons on hover or on touch

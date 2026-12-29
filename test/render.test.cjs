@@ -392,6 +392,7 @@ function mount(storageSeed, options) {
     TextEncoder,
     URL,
     navigator: options?.navigator || {},
+    indexedDB: options?.indexedDB,
     Date: options?.Date || Date,
   };
   sandbox.globalThis = sandbox;
@@ -827,6 +828,120 @@ async function testDrafts() {
   console.log('PASS: draft attachments, pending reads, selection order and the 50-file limit');
 }
 
+/** Keep the backing stores alive across fresh client instances, like a desktop restart. */
+async function testDraftReload() {
+  const stores = { files: new Map(), images: new Map() };
+  const request = (result) => {
+    const pending = { result };
+    queueMicrotask(() => pending.onsuccess());
+    return pending;
+  };
+  const indexedDB = {
+    open: () => request({
+      transaction(name) {
+        const store = stores[name];
+        const tx = {
+          objectStore: () => ({
+            put(value, key) { store.set(key, value); queueMicrotask(() => tx.oncomplete()); },
+            count: (key) => request(Number(store.has(key))),
+            get: (key) => request(store.get(key)),
+          }),
+        };
+        return tx;
+      },
+    }),
+  };
+  const calls = [];
+  const options = {
+    indexedDB,
+    fetch: chatFetch((payload) => {
+      calls.push(payload);
+      return streamResponse('{"type":"text","text":"ok"}\n{"type":"done"}\n');
+    }),
+  };
+  const start = (seed) => {
+    const session = mount(seed, options);
+    renderPanel(session);
+    return session;
+  };
+  const names = () => byClass(byClass(rerender(), 'cd-composer')[0], 'cd-chip-name').map(textOf);
+  const disabled = () => byClass(rerender(), 'cd-send')[0].props.disabled;
+  const input = () => byClass(rerender(), 'cd-ta')[0];
+  const key = 'deepseek-chat-ui.draft-files.v1';
+  const first = start();
+  pickFiles([{ name: '新问题.txt', type: 'text/plain', text: async () => 'new-draft-only' }]);
+  await settle();
+  click(byClass(rerender(), 'cd-item')[0]);
+  input().props.onChange({ target: { value: '读附件' } });
+  pickFiles([
+    { name: '资料.txt', type: 'text/plain', text: async () => 'only-in-indexeddb' },
+    Object.assign(new Blob(['pixels'], { type: 'image/png' }), { name: '样例.png' }),
+  ]);
+  await settle();
+  first.emitWindow('pagehide', {});
+  const saved = snapshot(first);
+  unmount();
+  const second = start(saved);
+  assert(names().length === 2 && disabled(), 'restored attachments are visible and gated while their keys are checked');
+  await settle();
+  assert(names().join() === '资料.txt,样例.png' && input().props.value === '读附件' && !disabled(),
+    'a cold start restores the active draft, attachment order and ready state');
+  assert(!JSON.stringify(saved).includes('only-in-indexeddb') && JSON.parse(saved[key]).length === 3,
+    'draft storage contains small references for both drafts, never attachment bodies');
+  click(byClass(rerender(), 'cd-send')[0]);
+  await settle();
+  const sent = calls[0].messages.at(-1).text;
+  assert(sent.includes('only-in-indexeddb') && sent.includes('样例.png') && !sent.includes('new-draft-only'),
+    'a restored draft sends the correct file content and image label');
+  unmount();
+  assert(JSON.parse(second.storage.get(key)).length === 1, 'sending clears only the submitted draft references');
+  const other = snapshot(second);
+  delete other['deepseek-chat-ui.active.v1'];
+  const third = start(other);
+  await settle();
+  assert(names().join() === '新问题.txt' && !disabled(), 'an attachment-only new-chat draft survives reload');
+  unmount();
+
+  stores.files.clear();
+  const missing = start(snapshot(third));
+  await settle();
+  assert(disabled() && names().some((name) => name.includes('失效')), 'lost local content keeps a visible, blocked chip');
+  input().props.onChange({ target: { value: '仍在编辑中' } });
+  input().props.onKeyDown({ key: 'Enter', preventDefault() {} });
+  await settle();
+  assert(calls.length === 1 && disabled(), 'Enter cannot silently send a message without its restored attachment');
+  click(byClass(rerender(), 'cd-chip-x')[0]);
+  assert(!disabled(), 'removing an unavailable attachment re-enables the remaining draft');
+  unmount();
+  assert(!missing.storage.has(key), 'removing the last attachment clears the saved references on unmount');
+
+  const mixed = start(saved);
+  await settle();
+  assert(names()[0].includes('失效') && names()[1] === '样例.png', 'a missing file is reachable alongside a usable thumbnail');
+  unmount();
+  const removed = start(saved);
+  click(byClass(rerender(), 'cd-chip-x')[0]);
+  await settle();
+  assert(names().join() === '样例.png' && !disabled(), 'late availability checks never restore a removed chip');
+  unmount();
+  assert(!removed.storage.get(key).includes('资料.txt'), 'the removed chip stays removed across restarts');
+
+  const interrupted = start();
+  pickFiles([{ name: '读取中.txt', type: 'text/plain', text: () => new Promise(() => {}) }]);
+  unmount();
+  start(snapshot(interrupted));
+  await settle();
+  assert(names()[0]?.includes('失效') && disabled(), 'an interrupted read is removable after a restart instead of loading forever');
+  unmount();
+
+  const rows = JSON.parse(saved[key]);
+  const card = rows[0];
+  const malformed = start({ [key]: JSON.stringify([null, {}, { ...card, draftKey: 'removed' }, card, card]) });
+  unmount();
+  assert(JSON.parse(malformed.storage.get(key)).length === 1, 'invalid, duplicate and orphaned attachment references are discarded');
+  console.log('PASS: draft text, files and images across restart, missing storage and interrupted reads');
+}
+
 async function testVoice() {
   let now = 1700000000000;
   let finishAsr;
@@ -975,6 +1090,7 @@ async function testRequestSize() {
 async function main() {
   await testTurns();
   await testDrafts();
+  await testDraftReload();
   await testVoice();
   await testBackups();
   await testRequestSize();

@@ -18,6 +18,7 @@ window.__ModuleLoader__.load({
     const STORE_THREADS = 'deepseek-chat-ui.threads.v1';
     const STORE_ACTIVE = 'deepseek-chat-ui.active.v1';
     const STORE_DRAFTS = 'deepseek-chat-ui.drafts.v1';
+    const STORE_DRAFT_FILES = 'deepseek-chat-ui.draft-files.v1';
     /** 新建对话视图在草稿表里的键；真实会话用各自的 id。 */
     const DRAFT_NEW = '__new__';
     const STORE_PREFS = 'deepseek-chat-ui.prefs.v1';
@@ -288,6 +289,8 @@ window.__ModuleLoader__.load({
       'error.noModel': '请先选择可用模型，或在 DSH 中设置默认模型',
       'error.noService': 'DSH 的模型服务不可用，请检查配置后重试',
       'file.reading': '正在读取 {name}…',
+      'file.missing': '已失效 · {name}',
+      'file.reattach': '请移除已失效的附件，重新选择文件后再发送。',
       'file.remove': '移除附件 {name}',
       'toast.network': '服务未响应，请稍后重试',
       'error.incomplete': '回答中断，请重试',
@@ -505,6 +508,8 @@ window.__ModuleLoader__.load({
       'toast.fileLimit': 'At most 50 attachments',
       'toast.network': 'The service did not respond — try again',
       'file.reading': 'Reading {name}…',
+      'file.missing': 'Missing · {name}',
+      'file.reattach': 'Remove missing attachments and select the files again before sending.',
       'toast.truncated': 'Only part of the attachments was sent to the model. Local files are unchanged.',
       'error.chatTooLarge': 'Conversation text exceeds 4 MiB. Shorten the message or start a new chat.',
       'error.noModel': 'Select an available model or set a default model in DSH.',
@@ -999,6 +1004,24 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /** Check restored references without reading up to 50 large blobs into memory. */
+    async function hasDraftFile(file) {
+      const image = file.kind === 'image';
+      const key = image ? file.imageId : file.fileId;
+      if ((image ? memoryImages : memoryFiles).has(key)) return true;
+      try {
+        const db = await imageDb();
+        const store = image ? IMAGE_STORE : FILE_STORE;
+        return await new Promise(function (resolve, reject) {
+          const request = db.transaction(store, 'readonly').objectStore(store).count(key);
+          request.onsuccess = () => resolve(request.result > 0);
+          request.onerror = () => reject(request.error);
+        });
+      } catch (error) {
+        return false;
+      }
+    }
+
     /** Downscale before storing; the original survives when resizing is unavailable. */
     async function prepareImageBlob(file) {
       try {
@@ -1347,6 +1370,49 @@ window.__ModuleLoader__.load({
         /* a corrupt store starts empty */
       }
       return out;
+    }
+
+    /** Keep only references. An interrupted read has a name but no stored body. */
+    function saveDraftFiles(files) {
+      if (!files.length) {
+        window.localStorage.removeItem(STORE_DRAFT_FILES);
+        return;
+      }
+      const refs = files.map(({ id, draftKey, name, imageId, fileId, size }) =>
+        ({ id, draftKey, name, imageId, fileId, size }));
+      window.localStorage.setItem(STORE_DRAFT_FILES, JSON.stringify(refs));
+    }
+
+    function loadDraftFiles(threads) {
+      const refs = [];
+      try {
+        const raw = window.localStorage.getItem(STORE_DRAFT_FILES);
+        if (!raw) return refs;
+        const rows = JSON.parse(raw);
+        if (!Array.isArray(rows)) return refs;
+        const counts = new Map(threads.map((thread) => [thread.id, 0]));
+        counts.set(DRAFT_NEW, 0);
+        const seen = new Set();
+        for (const row of rows) {
+          if (!row || typeof row !== 'object') continue;
+          const { id, draftKey, name, imageId, fileId, size } = row;
+          if (typeof id !== 'string' || !id || seen.has(id) || typeof name !== 'string' || !name) continue;
+          if (!counts.has(draftKey) || counts.get(draftKey) >= ATTACHMENT_LIMIT) continue;
+          counts.set(draftKey, counts.get(draftKey) + 1);
+          seen.add(id);
+          const ref = { id, draftKey, name };
+          if (typeof imageId === 'string' && imageId) {
+            refs.push({ ...ref, kind: 'image', imageId, checking: true });
+          } else if (typeof fileId === 'string' && fileId) {
+            refs.push({ ...ref, fileId, text: '', size: Number.isSafeInteger(size) && size >= 0 ? size : 0, checking: true });
+          } else {
+            refs.push({ ...ref, missing: true });
+          }
+        }
+      } catch (error) {
+        // A malformed attachment list must not prevent loading text drafts.
+      }
+      return refs;
     }
 
     /** 只保留 usage 的数值字段；非法数据直接丢弃。 */
@@ -4090,6 +4156,9 @@ window.__ModuleLoader__.load({
       const t = props.t;
       const textareaRef = props.textareaRef;
       const fileRef = useRef(null);
+      // Put problems within reach even when the attachment list scrolls.
+      const missing = props.attachments.filter((file) => file.missing);
+      const cards = missing.length ? missing.concat(props.attachments.filter((file) => !file.missing)) : props.attachments;
 
       useEffect(
         function () {
@@ -4117,9 +4186,9 @@ window.__ModuleLoader__.load({
           ? h(
               'div',
               { className: 'cd-files' },
-              props.attachments.map(function (file) {
+              cards.map(function (file) {
                 const removeLabel = t('file.remove').replace('{name}', file.name);
-                if (file.kind === 'image') {
+                if (file.kind === 'image' && !file.checking && !file.missing) {
                   return h(ImageChip, {
                     key: file.id,
                     imageId: file.imageId,
@@ -4132,10 +4201,11 @@ window.__ModuleLoader__.load({
                 }
                 return h(
                   'span',
-                  { key: file.id, className: 'cd-chip', title: file.name },
+                  { key: file.id, className: 'cd-chip' + (file.missing ? ' cd-chip-missing' : ''), title: file.name },
                   h(Icon, { name: 'file', size: 13 }),
                   h('span', { className: 'cd-chip-name' },
-                    file.loading ? t('file.reading').replace('{name}', file.name) : file.name),
+                    file.missing ? t('file.missing').replace('{name}', file.name)
+                      : file.loading || file.checking ? t('file.reading').replace('{name}', file.name) : file.name),
                   h(
                     'button',
                     {
@@ -4152,6 +4222,9 @@ window.__ModuleLoader__.load({
                 );
               }),
             )
+          : null,
+        missing.length > 0
+          ? h('div', { className: 'cd-file-warning', role: 'alert' }, t('file.reattach'))
           : null,
         h(
           'div',
@@ -4313,6 +4386,7 @@ window.__ModuleLoader__.load({
           drafts: loadDrafts(),
           fontSize: loadFontSize(),
         });
+        initial.current.draftFiles = loadDraftFiles(initial.current.threads);
       }
 
       const [threads, setThreads] = useState(initial.current.threads);
@@ -4350,8 +4424,8 @@ window.__ModuleLoader__.load({
       const [copiedId, setCopiedId] = useState(null);
       // Only lightweight references live here. Keep in-flight reads with their
       // original draft, even if the user changes conversation before they finish.
-      const [draftFiles, setDraftFiles] = useState([]);
-      const draftFilesRef = useRef([]);
+      const [draftFiles, setDraftFiles] = useState(initial.current.draftFiles);
+      const draftFilesRef = useRef(draftFiles);
       const changeFiles = useCallback(function (update) {
         const next = update(draftFilesRef.current);
         draftFilesRef.current = next;
@@ -4431,6 +4505,11 @@ window.__ModuleLoader__.load({
       latestDraftsRef.current = drafts;
       const saveDraftsNow = useCallback(function (map) {
         try {
+          saveDraftFiles(draftFilesRef.current);
+        } catch (error) {
+          setStorageError(true);
+        }
+        try {
           const clean = {};
           Object.keys(map).forEach(function (key) {
             if (typeof map[key] === 'string' && map[key] !== '') clean[key] = map[key];
@@ -4447,7 +4526,20 @@ window.__ModuleLoader__.load({
       const recording = voicePhase === 'recording';
       const ownsVoice = voiceTaskRef.current?.draftKey === draftKey;
       const transcribing = ownsVoice && voicePhase === 'transcribing';
-      const inputBusy = ownsVoice || attachments.some((file) => file.loading);
+      const inputBusy = ownsVoice || attachments.some((file) => file.loading || file.checking || file.missing);
+      // Check only the active draft. Ignore results after navigation, removal or
+      // unmount so an old lookup can never reinsert a dismissed attachment.
+      useEffect(function () {
+        const pendingChecks = draftFiles.filter((file) => file.draftKey === draftKey && file.checking);
+        if (!pendingChecks.length) return;
+        let stale = false;
+        Promise.all(pendingChecks.map(hasDraftFile)).then(function (found) {
+          if (stale) return;
+          const checked = new Map(pendingChecks.map((file, i) => [file, { ...file, checking: false, missing: !found[i] }]));
+          changeFiles((all) => all.map((file) => checked.get(file) || file));
+        });
+        return () => { stale = true; };
+      }, [draftKey, draftFiles, changeFiles]);
       const draft = drafts[draftKey] === undefined ? '' : drafts[draftKey];
       const setDraftFor = useCallback(function (key, value) {
         setDrafts(function (previous) {
@@ -4815,7 +4907,7 @@ window.__ModuleLoader__.load({
             clearTimeout(timer);
           };
         },
-        [drafts, saveDraftsNow],
+        [drafts, draftFiles, saveDraftsNow],
       );
 
       /**
@@ -4844,6 +4936,8 @@ window.__ModuleLoader__.load({
 
       useEffect(
         function () {
+          // React may run the mount/cleanup cycle twice in development.
+          draftFilesRef.current = initial.current.draftFiles;
           return function () {
             if (abortRef.current) abortRef.current.abort();
             draftFilesRef.current = [];
@@ -7308,6 +7402,8 @@ window.__ModuleLoader__.load({
 .cd-chip{display:inline-flex;align-items:center;gap:6px;max-width:100%;height:28px;padding:0 6px 0 8px;border:1px solid var(--dsw-alias-border-l2);border-radius:9px;background:var(--dsw-alias-bg-layer-3);color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px}
 .cd-chip-static{padding-right:8px}
 .cd-chip-name{max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cd-chip-missing{border-color:var(--dsw-alias-state-error-primary);color:var(--dsw-alias-state-error-primary)}
+.cd-file-warning{padding:6px 12px 0;color:var(--dsw-alias-state-error-primary);font-size:12px;line-height:18px}
 .cd-chip-x{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;padding:0;border:none;border-radius:50%;background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer}
 .cd-chip-x:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
 .cd-ta-wrap{position:relative;width:100%}
