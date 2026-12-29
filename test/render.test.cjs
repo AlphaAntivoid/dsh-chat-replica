@@ -862,10 +862,65 @@ async function testVoice() {
   console.log('PASS: voice draft ownership and microphone cleanup on navigation');
 }
 
+async function testBackups() {
+  const answer = {
+    id: 'a', role: 'assistant', text: '回答', reasoning: '思考记录', elapsed: 3500, ttft: 500,
+    usage: { inputTokens: 12, outputTokens: 48 }, context: { system: 8, messages: 4, tools: 0 },
+    contextWindow: 1000,
+  };
+  const original = { id: 't', title: '备份', updatedAt: 1700000000000,
+    messages: [{ id: 'q', role: 'user', text: '同样的提问' }, answer] };
+  let backup;
+  const source = mount({ 'deepseek-chat-ui.threads.v1': JSON.stringify([original]) }, {
+    fetch: async (url, init) => {
+      if (url === '/chat-replica/export') backup = JSON.parse(init.body);
+      return { ok: true, json: async () => ({}), text: async () => '{"path":"backup.json"}' };
+    },
+  });
+  click(byClass(renderPanel(source), 'cd-item-menu')[0]);
+  click(menuItems(rerender())[3]);
+  await settle();
+  assert(backup.threads[0].messages[1].reasoning === answer.reasoning, 'JSON export keeps the reasoning block');
+  unmount();
+
+  const other = structuredClone(backup.threads[0]);
+  other.messages[1] = { ...answer, text: '另一条回答', ttft: -2, elapsed: '1', context: { system: -5 } };
+  const file = { name: 'backup.json', text: async () => JSON.stringify({ threads: [...backup.threads, other, other] }) };
+  const restore = async () => {
+    const input = byClass(byClass(rerender(), 'cd-modal')[0], 'cd-file-input')[0];
+    input.props.onChange({ target: { files: [file], value: '' } });
+    await settle();
+    return byClass(rerender(), 'cd-status')[0];
+  };
+  const empty = { 'deepseek-chat-ui.threads.v1': '[]' };
+  const restored = mount(empty);
+  click(byClass(renderPanel(restored), 'cd-settings')[0]);
+  await restore();
+  const imported = storedThreads(restored.storage);
+  assert(imported.length === 2, 'different answers with the same title, timestamp and first question both survive');
+  const a = imported[0].messages[1];
+  assert(a.reasoning === answer.reasoning && a.ttft === 500 && a.elapsed === 3500, 'timing and reasoning round trip');
+  assert(a.context?.messages === 4 && a.contextWindow === 1000, 'the original model window and breakdown round trip');
+  const b = imported[1].messages[1];
+  assert(!('ttft' in b) && !('elapsed' in b) && !b.context, 'invalid timing and context are dropped');
+  await restore();
+  assert(storedThreads(restored.storage).length === 2, 'reimporting an identical backup adds nothing');
+  unmount();
+
+  const full = mount(empty, { failWrites: true });
+  click(byClass(renderPanel(full), 'cd-settings')[0]);
+  const status = await restore();
+  assert(hasClass(status, 'cd-status-error') && textOf(status).includes('存储'), 'a failed save cannot report a successful import');
+  assert(!byClass(rerender(), 'cd-item').length, 'quota failure leaves the current list unchanged');
+  unmount();
+  console.log('PASS: JSON backup round trip, duplicate detection and failed writes');
+}
+
 async function main() {
   await testTurns();
   await testDrafts();
   await testVoice();
+  await testBackups();
   /* --- 1. every row carries a three-dot menu ------------------------------ */
   {
     const session = mount();

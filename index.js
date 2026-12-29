@@ -20,7 +20,7 @@ import { pipeline } from 'node:stream/promises';
 import { appendFileSync, readFileSync, statSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join } from 'node:path';
+import { extname, isAbsolute, join } from 'node:path';
 
 const SYSTEM_PROMPT = [
   '你是 DeepSeek，一个乐于助人的 AI 助手。',
@@ -720,6 +720,23 @@ export function exportPaths() {
   return entries.filter((entry) => isDirectory(entry.path));
 }
 
+/** Never overwrite an existing backup, even when two requests arrive together. */
+async function writeExport(dir, preferred, data) {
+  await mkdir(dir, { recursive: true });
+  const extension = extname(preferred);
+  const stem = preferred.slice(0, -extension.length);
+  for (let copy = 0; ; copy += 1) {
+    const name = copy === 0 ? preferred : stem + ' (' + copy + ')' + extension;
+    const path = join(dir, name);
+    try {
+      await writeFile(path, data, { flag: 'wx' });
+      return { path, name, dir };
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+    }
+  }
+}
+
 /**
  * Write a page-built DeepSeek-format ZIP archive into the export directory.
  * The page composes the archive (it owns the image blobs); the Host only picks
@@ -742,15 +759,16 @@ async function exportOfficialArchive(req, res, url) {
   const candidates = exportCandidates(requested, isDirectory);
   const failures = [];
   for (const dir of candidates) {
-    const path = join(dir, name);
+    let file;
     try {
-      await mkdir(dir, { recursive: true });
-      await writeFile(path, bytes);
-      logExport({ ok: true, path, name, dir, count: 0, bytes: bytes.length, requested, format: 'official' });
-      return sendJson(res, 200, { path, name, dir, bytes: bytes.length });
+      file = await writeExport(dir, name, bytes);
     } catch (error) {
       failures.push(`${dir}: ${messageOf(error)}`);
+      continue;
     }
+    const result = { ...file, bytes: bytes.length };
+    logExport({ ok: true, ...result, count: 0, requested, format: 'official' });
+    return sendJson(res, 200, result);
   }
   logExport({ ok: false, requested, failures, format: 'official' });
   sendJson(res, 500, { error: 'write-failed', message: failures.join(' | ') });
@@ -800,15 +818,14 @@ async function exportConversations(req, res) {
 
   const failures = [];
   for (const dir of candidates) {
-    const path = join(dir, name);
+    let file;
     try {
-      await mkdir(dir, { recursive: true });
-      await writeFile(path, text, 'utf8');
+      file = await writeExport(dir, name, text);
     } catch (error) {
       failures.push(`${dir}: ${messageOf(error)}`);
       continue;
     }
-    const result = { path, name, dir: dirname(path), count: threads.length, bytes: Buffer.byteLength(text) };
+    const result = { ...file, count: threads.length, bytes: Buffer.byteLength(text) };
     logExport({ ok: true, ...result, requested });
     return sendJson(res, 200, result);
   }
@@ -917,6 +934,30 @@ function sanitizeUsage(value) {
   return out.inputTokens === undefined && out.outputTokens === undefined ? undefined : out;
 }
 
+/** Mirror the client allow-list without trusting client-supplied metadata. */
+function backupDetails(message) {
+  const details = {};
+  const usage = sanitizeUsage(message.usage);
+  if (usage) details.usage = usage;
+  if (message.role !== 'assistant') return details;
+  if (typeof message.reasoning === 'string' && message.reasoning) details.reasoning = message.reasoning;
+  if (message.stopped === true) details.stopped = true;
+  if (Number.isSafeInteger(message.elapsed) && message.elapsed >= 0) {
+    details.elapsed = message.elapsed;
+    if (Number.isSafeInteger(message.ttft) && message.ttft >= 0 && message.ttft <= message.elapsed) {
+      details.ttft = message.ttft;
+    }
+  }
+  if (Number.isSafeInteger(message.contextWindow) && message.contextWindow > 0) {
+    details.contextWindow = message.contextWindow;
+  }
+  const context = message.context;
+  if (context && ['system', 'messages', 'tools'].every((key) => Number.isSafeInteger(context[key]) && context[key] >= 0)) {
+    details.context = { system: context.system, messages: context.messages, tools: context.tools };
+  }
+  return details;
+}
+
 function sanitizeThread(thread) {
   const messages = Array.isArray(thread?.messages) ? thread.messages : [];
   return {
@@ -929,7 +970,7 @@ function sanitizeThread(thread) {
         role: message.role === 'assistant' ? 'assistant' : 'user',
         text: typeof message.text === 'string' ? message.text : '',
         ...(typeof message.at === 'number' ? { at: message.at } : {}),
-        ...(sanitizeUsage(message.usage) === undefined ? {} : { usage: sanitizeUsage(message.usage) }),
+        ...backupDetails(message),
         ...(Array.isArray(message.files) && message.files.length > 0
           ? {
               files: message.files.map((file) => ({

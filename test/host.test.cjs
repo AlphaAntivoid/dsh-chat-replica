@@ -93,13 +93,19 @@ async function main() {
   assert.equal(routes.length, 1, 'the export route is registered');
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-export-'));
+  process.env.DSH_HOME = dir; // Keep the export log out of any installed profile.
   const thread = {
     title: '单条导出',
     updatedAt: 1700000000000,
     pinnedAt: 1700000000500,
     messages: [
       { role: 'user', text: '你好', at: 1700000000001 },
-      { role: 'assistant', text: '你好呀', at: 1700000000002, usage: { inputTokens: 1000, cacheReadTokens: 200, outputTokens: 356 } },
+      {
+        role: 'assistant', text: '你好呀', at: 1700000000002,
+        usage: { inputTokens: 1000, cacheReadTokens: 200, outputTokens: 356 },
+        reasoning: '思考记录', elapsed: 3750, ttft: 700, contextWindow: 128000,
+        context: { system: 25, messages: 360, tools: 0, extra: 'ignore' },
+      },
     ],
   };
   const request = Readable.from([
@@ -134,6 +140,12 @@ async function main() {
   assert.equal(saved.threads[0].messages[0].at, 1700000000001, 'message timestamps survive the export');
   assert.equal(saved.threads[0].messages[1].usage.outputTokens, 356, 'token usage survives the JSON export');
   assert.equal(saved.threads[0].messages[1].usage.cacheReadTokens, 200, 'cache counters survive the JSON export');
+  const answer = saved.threads[0].messages[1];
+  assert.equal(answer.elapsed, 3750);
+  assert.equal(answer.ttft, 700);
+  assert.equal(answer.reasoning, '思考记录');
+  assert.equal(answer.contextWindow, 128000);
+  assert.deepEqual(answer.context, { system: 25, messages: 360, tools: 0 });
 
   // The same route can write a Markdown reading copy instead of JSON.
   const markdownRequest = Readable.from([
@@ -233,6 +245,7 @@ async function main() {
 
   // The official-format export route writes the page-built archive.
   const officialDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-official-'));
+  process.env.DSH_HOME = officialDir;
   const officialZip = Buffer.from([0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
   const officialRequest = Readable.from([officialZip]);
   officialRequest.method = 'POST';
@@ -256,6 +269,22 @@ async function main() {
     'the archive is named like the official export',
   );
   assert.ok(fs.existsSync(officialResult.path), 'the official archive is written');
+  const secondCopies = await Promise.all(['second', 'third'].map(async (comment) => {
+    const bytes = Buffer.concat([officialZip, Buffer.from(comment)]);
+    bytes.writeUInt16LE(comment.length, 20);
+    const req = Readable.from([bytes]);
+    req.method = 'POST';
+    req.url = officialRequest.url;
+    const res = { ...officialResponse, writableEnded: false, body: '' };
+    await routes[0].handler(req, res);
+    assert.equal(res.statusCode, 200, 'concurrent export succeeds');
+    const saved = JSON.parse(res.body);
+    assert.equal(saved.path, path.join(officialDir, saved.name), 'response uses the actual path and name');
+    assert.deepEqual(fs.readFileSync(saved.path), bytes, 'each export keeps its own bytes');
+    return saved.path;
+  }));
+  assert.equal(new Set([officialResult.path, ...secondCopies]).size, 3, 'same-day ZIP exports get unique names');
+  assert.deepEqual(fs.readFileSync(officialResult.path), officialZip, 'the first backup was never overwritten');
   fs.rmSync(officialDir, { recursive: true, force: true });
 
   // The update check degrades to `{ ok: false }` on any failure.

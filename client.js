@@ -254,6 +254,7 @@ window.__ModuleLoader__.load({
       'toast.importedSkipped': '已导入 {count} 个对话，跳过 {skipped} 个重复',
       'toast.importedNone': '没有新对话，{count} 个都是重复的',
       'toast.importFailed': '导入失败：不是有效的导出文件',
+      'import.storage': '导入失败：本地存储空间不足或不可写，原有对话未变更',
       'import.badZip': '导入失败：无法识别这个 ZIP 文件',
       'import.unsupported': '导入失败：ZIP 使用了不支持的压缩方式',
       'import.noUnzip': '导入失败：当前环境不支持解压',
@@ -467,6 +468,7 @@ window.__ModuleLoader__.load({
       'toast.importedSkipped': 'Imported {count} conversations, skipped {skipped} duplicates',
       'toast.importedNone': 'No new conversations — {count} duplicates skipped',
       'toast.importFailed': 'Import failed: not a valid export file',
+      'import.storage': 'Import failed because local storage is full or unavailable. Existing chats are unchanged.',
       'import.badZip': 'Import failed: this ZIP file could not be read',
       'import.unsupported': 'Import failed: unsupported compression in the ZIP',
       'import.noUnzip': 'Import failed: this environment cannot unzip files',
@@ -1347,6 +1349,30 @@ window.__ModuleLoader__.load({
       return out.inputTokens === undefined && out.outputTokens === undefined ? null : out;
     }
 
+    /** Keep the JSON allow-list in sync with the Host sanitizer. */
+    function backupDetails(message) {
+      const details = {};
+      const usage = pickUsage(message.usage);
+      if (usage) details.usage = usage;
+      if (message.role !== 'assistant') return details;
+      if (typeof message.reasoning === 'string' && message.reasoning) details.reasoning = message.reasoning;
+      if (message.stopped === true) details.stopped = true;
+      if (Number.isSafeInteger(message.elapsed) && message.elapsed >= 0) {
+        details.elapsed = message.elapsed;
+        if (Number.isSafeInteger(message.ttft) && message.ttft >= 0 && message.ttft <= message.elapsed) {
+          details.ttft = message.ttft;
+        }
+      }
+      if (Number.isSafeInteger(message.contextWindow) && message.contextWindow > 0) {
+        details.contextWindow = message.contextWindow;
+      }
+      const context = message.context;
+      if (context && ['system', 'messages', 'tools'].every((key) => Number.isSafeInteger(context[key]) && context[key] >= 0)) {
+        details.context = { system: context.system, messages: context.messages, tools: context.tools };
+      }
+      return details;
+    }
+
     /** Accept our own export shape (or a bare array) and rebuild safe threads. */
     function normalizeThreads(list) {
       const out = [];
@@ -1371,7 +1397,7 @@ window.__ModuleLoader__.load({
             role: message.role,
             text: message.text,
             ...(typeof message.at === 'number' ? { at: message.at } : {}),
-            ...(pickUsage(message.usage) === null ? {} : { usage: pickUsage(message.usage) }),
+            ...backupDetails(message),
             ...(files.length > 0 ? { files: files } : {}),
           });
         }
@@ -1939,13 +1965,13 @@ window.__ModuleLoader__.load({
       return threads;
     }
 
-    /** 导入去重用的指纹：标题 + 更新时间 + 消息数 + 首条消息开头。 */
+    /** Local IDs change on import. Compare every turn, including the attachment names. */
     function threadFingerprint(thread) {
-      const first =
-        thread.messages.length > 0 && typeof thread.messages[0].text === 'string'
-          ? thread.messages[0].text.slice(0, 48)
-          : '';
-      return [thread.title, thread.updatedAt, thread.messages.length, first].join('\u0001');
+      return JSON.stringify([thread.title, thread.updatedAt, thread.messages.map((message) => [
+        message.role, message.text, message.reasoning || '',
+        (message.files || []).map((file) => [file.name, file.size ?? file.text?.length ?? 0]),
+        (message.images || []).map((image) => image.name),
+      ])]);
     }
 
     async function exportThread(thread) {
@@ -1968,7 +1994,7 @@ window.__ModuleLoader__.load({
           role: message.role,
           text: message.text,
           ...(typeof message.at === 'number' ? { at: message.at } : {}),
-          ...(pickUsage(message.usage) === null ? {} : { usage: pickUsage(message.usage) }),
+          ...backupDetails(message),
           ...(files.length > 0 ? { files: files } : {}),
         });
       }
@@ -4371,12 +4397,20 @@ window.__ModuleLoader__.load({
       const saveNow = useCallback(function (list, active) {
         try {
           window.localStorage.setItem(STORE_THREADS, JSON.stringify(list));
+        } catch (error) {
+          setStorageError(true);
+          return false;
+        }
+        // Remembering which conversation was open is best-effort. The list
+        // itself is already durable if only this second write fails.
+        try {
           if (active === null || active === undefined) window.localStorage.removeItem(STORE_ACTIVE);
           else window.localStorage.setItem(STORE_ACTIVE, active);
         } catch (error) {
           // 配额满时不能让界面报错，但必须让用户知道最近的改动可能没保存。
           setStorageError(true);
         }
+        return true;
       }, []);
 
       /** 草稿单独存：输入框按会话隔离，切换对话既不串也不丢。 */
@@ -4488,7 +4522,7 @@ window.__ModuleLoader__.load({
             if (message.role === 'assistant' && message.usage) {
               const totals = usageTotals(message.usage);
               if (totals !== null) {
-                return { usage: message.usage, totals: totals, context: message.context || null };
+                return { totals, context: message.context || null, contextWindow: message.contextWindow };
               }
             }
           }
@@ -4499,12 +4533,14 @@ window.__ModuleLoader__.load({
       /** 近似上下文占用：上一次计费输入 + 本轮输出，占 route 声明的窗口。 */
       const occupancy = useMemo(
         function () {
-          if (contextWindow === null || activeUsage === null) return null;
+          if (activeUsage === null) return null;
+          const size = activeUsage.contextWindow || contextWindow;
+          if (!size) return null;
           const used = activeUsage.totals.input + activeUsage.totals.output;
           return {
             used: used,
-            window: contextWindow,
-            percent: Math.min(100, Math.round((used / contextWindow) * 100)),
+            window: size,
+            percent: Math.min(100, Math.round((used / size) * 100)),
           };
         },
         [contextWindow, activeUsage],
@@ -5179,6 +5215,7 @@ window.__ModuleLoader__.load({
                 if (typeof frame.contextWindow === 'number' && frame.contextWindow > 0) {
                   setContextWindow(frame.contextWindow);
                   saveContextWindow(frame.contextWindow);
+                  patchMessage(threadId, assistantId, () => ({ contextWindow: frame.contextWindow }));
                 }
               } else if (frame.type === 'error') {
                 throw new Error(frame.message || t('toast.network'));
@@ -5919,28 +5956,29 @@ window.__ModuleLoader__.load({
               if (list === null) throw new Error('bad-format');
               imported = normalizeThreads(list);
             }
-            imported = await offloadFileBodies(imported);
             if (imported.length === 0) throw new Error('empty');
             /** 同一个文件导入两次、或文件内部有重复条目，都只保留一份。 */
-            const seen = {};
-            threads.forEach(function (thread) {
-              seen[threadFingerprint(thread)] = true;
-            });
+            const seen = new Set(latestSaveRef.current.threads.map(threadFingerprint));
             const fresh = [];
             imported.forEach(function (thread) {
               const fingerprint = threadFingerprint(thread);
-              if (seen[fingerprint]) return;
-              seen[fingerprint] = true;
+              if (seen.has(fingerprint)) return;
+              seen.add(fingerprint);
               fresh.push(thread);
             });
             const skipped = imported.length - fresh.length;
             if (fresh.length === 0) {
               return { ok: true, text: t('toast.importedNone').replace('{count}', String(skipped)) };
             }
-            const next = fresh.concat(threads);
+            await offloadFileBodies(fresh);
+            // A stream may have advanced during file reads. Merge with the
+            // latest snapshot and never interrupt an answer to open an import.
+            const current = latestSaveRef.current;
+            const next = fresh.concat(current.threads);
+            const active = abortRef.current ? current.activeId : fresh[0].id;
+            if (!saveNow(next, active)) return { ok: false, text: t('import.storage') };
             setThreads(next);
-            setActiveId(fresh[0].id);
-            saveNow(next, fresh[0].id);
+            setActiveId(active);
             if (skipped > 0) {
               return {
                 ok: true,
@@ -5965,7 +6003,7 @@ window.__ModuleLoader__.load({
             return { ok: false, text: t(key) };
           }
         },
-        [t, threads, saveNow],
+        [t, saveNow],
       );
 
       const deleteAllConversations = useCallback(
