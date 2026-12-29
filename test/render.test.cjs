@@ -654,6 +654,17 @@ async function testTurns() {
   }
   console.log('PASS: streaming, auto-read, error frames and rapid stop/resend');
 
+  {
+    const session = mount({}, {
+      fetch: chatFetch(() => ({ ok: false, status: 503, json: async () => ({ error: 'model-unavailable' }) })),
+    });
+    renderPanel(session);
+    sendText('尚未配置模型');
+    await settle();
+    assert(textOf(byClass(rerender(), 'cd-error')[0]).includes('选择可用模型'), 'missing models prompt a concrete next step');
+    unmount();
+  }
+
   // An earlier answer has its own usage and prompt. Retrying it must not cut
   // later questions out of the original conversation.
   for (const failed of [false, true]) {
@@ -927,11 +938,46 @@ async function testBackups() {
   console.log('PASS: JSON backup round trip, duplicate detection and failed writes');
 }
 
+async function testRequestSize() {
+  const requests = [];
+  const session = mount({}, {
+    fetch: chatFetch((payload) => {
+      requests.push(payload);
+      return streamResponse('{"type":"text","text":"收到"}\n{"type":"done"}\n');
+    }),
+  });
+  renderPanel(session);
+  const unicode = '附件📝'.repeat(42000);
+  const source = (name, text) => ({ name, type: 'text/plain', size: Buffer.byteLength(text), text: async () => text });
+  pickFiles([source('中文.txt', unicode)]);
+  await settle();
+  sendText('第一问');
+  await settle();
+  const clipped = requests[0].messages[0].text.split('\n')[1];
+  assert(Buffer.byteLength(clipped) > 200 * 1024 - 4 && Buffer.byteLength(clipped) <= 200 * 1024 && unicode.startsWith(clipped),
+    'the per-file cap counts UTF-8 bytes and never splits a code point');
+  const escaped = '"\\\n\r\b\t\f\u0001\ud800'.repeat(22000);
+  pickFiles(Array.from({ length: 24 }, (_, i) => source(i + '.txt', escaped)));
+  await settle();
+  sendText('第二问');
+  await settle();
+  const body = requests[1];
+  assert(Buffer.byteLength(JSON.stringify(body)) <= 4 * 1024 * 1024, 'escaped JSON and older attachments fit the Host limit');
+  assert(body.messages.length === 3 && body.messages[0].text.endsWith('第一问') && body.messages[2].text.endsWith('第二问'),
+    'request budgeting preserves the questions and earlier turns');
+  assert((body.messages[2].text.match(/【附件结束】/g) || []).length === 24 && body.messages[2].text.includes('已截断'),
+    'each file keeps its label and a truncation notice');
+  assert(textOf(byClass(rerender(), 'cd-toast')[0]).includes('截断'), 'the user sees when the model received only part of a file');
+  unmount();
+  console.log('PASS: UTF-8, escaped JSON and multi-turn attachment budgets');
+}
+
 async function main() {
   await testTurns();
   await testDrafts();
   await testVoice();
   await testBackups();
+  await testRequestSize();
   /* --- 1. every row carries a three-dot menu ------------------------------ */
   {
     const session = mount();

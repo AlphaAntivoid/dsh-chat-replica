@@ -156,16 +156,17 @@ async function chatStream(req, res, ctx) {
   const llm = ctx.get('llm');
   if (llm === undefined) return sendJson(res, 503, { error: 'llm-unavailable' });
   const fallback = readSelection(ctx);
-  if (fallback === undefined) return sendJson(res, 503, { error: 'model-unavailable' });
 
   let payload;
   try {
     payload = JSON.parse((await readBody(req, MAX_CHAT_BODY)).toString('utf8') || '{}');
   } catch (error) {
-    return sendJson(res, 400, { error: 'bad-json', message: messageOf(error) });
+    return sendBodyError(res, error);
   }
 
+  if (!payload || typeof payload !== 'object') return sendJson(res, 400, { error: 'bad-json' });
   const selection = await resolveRequestSelection(llm, payload.model, fallback);
+  if (!selection) return sendJson(res, 503, { error: 'model-unavailable' });
   const profile = await modelProfile(llm, selection.provider, selection.model);
   const messages = toRequestMessages(payload.messages, selection.provider, selection.model);
   if (messages.length === 0) return sendJson(res, 400, { error: 'empty' });
@@ -391,7 +392,12 @@ export async function resolveRequestSelection(llm, requested, fallback) {
 /* ------------------------------------------------------------- transcribe */
 
 async function transcribe(req, res, ctx, url) {
-  const audio = await readBody(req, MAX_AUDIO_BODY);
+  let audio;
+  try {
+    audio = await readBody(req, MAX_AUDIO_BODY);
+  } catch (error) {
+    return sendBodyError(res, error);
+  }
   if (audio.length < 64) return sendJson(res, 400, { error: 'audio-too-short' });
   const language = url.searchParams.get('lang') ?? 'zh';
   const speech = ctx.get('speechToText');
@@ -492,10 +498,15 @@ async function readBody(req, maxBytes) {
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > maxBytes) throw new Error('request body too large');
+    if (size > maxBytes) throw new RangeError('request body too large');
     chunks.push(chunk);
   }
   return Buffer.concat(chunks);
+}
+
+function sendBodyError(res, error) {
+  if (error instanceof RangeError) return sendJson(res, 413, { error: 'too-large', message: messageOf(error) });
+  return sendJson(res, 400, { error: error instanceof SyntaxError ? 'bad-json' : 'bad-body', message: messageOf(error) });
 }
 
 function sendJson(res, status, body) {
@@ -747,7 +758,7 @@ async function exportOfficialArchive(req, res, url) {
   try {
     bytes = await readBody(req, MAX_ARCHIVE_BODY);
   } catch (error) {
-    return sendJson(res, 413, { error: 'too-large', message: messageOf(error) });
+    return sendBodyError(res, error);
   }
   if (bytes.length < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) {
     return sendJson(res, 400, { error: 'not-zip' });
@@ -780,7 +791,7 @@ async function exportConversations(req, res) {
   try {
     payload = JSON.parse((await readBody(req, MAX_EXPORT_BODY)).toString('utf8') || '{}');
   } catch (error) {
-    return sendJson(res, 400, { error: 'bad-json', message: messageOf(error) });
+    return sendBodyError(res, error);
   }
   const threads = Array.isArray(payload?.threads) ? payload.threads : null;
   if (threads === null) return sendJson(res, 400, { error: 'no-threads' });
@@ -1065,7 +1076,7 @@ async function speak(req, res, ctx) {
   try {
     payload = JSON.parse((await readBody(req, MAX_CHAT_BODY)).toString('utf8') || '{}');
   } catch (error) {
-    return sendJson(res, 400, { error: 'bad-json', message: messageOf(error) });
+    return sendBodyError(res, error);
   }
   const text = typeof payload.text === 'string' ? payload.text.trim().slice(0, 8000) : '';
   if (text === '') return sendJson(res, 400, { error: 'empty-text' });

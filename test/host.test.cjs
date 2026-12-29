@@ -9,9 +9,69 @@ const assert = require('node:assert/strict');
 const os = require('node:os');
 const fs = require('node:fs');
 const { Readable } = require('node:stream');
+const { EventEmitter } = require('node:events');
 const path = require('node:path');
 
 const existsIn = (set) => (dir) => set.includes(dir);
+
+/** Exercise the same NDJSON route the browser uses, with a local model stub. */
+async function testChat(handler, llm, defaultModel) {
+  const send = async (payload, onFrame) => {
+    const request = Readable.from([Buffer.from(JSON.stringify(payload))]);
+    request.method = 'POST';
+    request.url = '/chat-replica/chat';
+    const frames = [];
+    const res = Object.assign(new EventEmitter(), {
+      writeHead(status, headers) { this.status = status; this.headers = headers; },
+      write(line) {
+        const frame = JSON.parse(line);
+        frames.push(frame);
+        if (onFrame) onFrame(frame, this);
+      },
+      end(body) { this.writableEnded = true; this.body = body && JSON.parse(body); },
+    });
+    await handler(request, res);
+    assert(res.writableEnded, 'chat response ended');
+    assert.equal(res.listenerCount('close'), 0, 'chat close listener released');
+    return { res, frames };
+  };
+  const selection = defaultModel.currentSelection;
+  const model = selection();
+  const messages = [{ role: 'user', text: '你好' }];
+  const calls = [];
+  llm.stream = async function* (options) {
+    calls.push(options);
+    yield { type: 'reasoning-delta', text: '思考' };
+    if (options.signal.aborted) return;
+    yield { type: 'text-delta', text: '你好呀' };
+    yield { type: 'usage', usage: { inputTokens: 123, outputTokens: 41 } };
+    yield { type: 'finish', reason: { kind: 'stop' } };
+  };
+  const success = await send({ messages });
+  assert.equal(success.res.status, 200);
+  assert.match(success.res.headers['content-type'], /ndjson/);
+  assert.deepEqual(success.frames.map((frame) => frame.type), ['model', 'context', 'reasoning', 'text', 'usage', 'done']);
+  assert.equal(success.frames[0].contextWindow, 128000);
+  assert.equal(success.frames[4].usage.outputTokens, 41);
+  assert.equal(calls[0].messages[0].content[0].text, '你好');
+  await send({ messages }, (frame, res) => {
+    if (frame.type === 'reasoning') res.emit('close');
+  });
+  assert(calls.at(-1).signal.aborted, 'cancelling the response stops generation on the Host');
+
+  defaultModel.currentSelection = () => undefined;
+  assert.equal((await send({ messages, model })).res.status, 200, 'a known explicit choice works without a profile default');
+  assert.equal((await send({ messages })).res.status, 503, 'a missing selection is reported');
+  defaultModel.currentSelection = selection;
+  assert.equal((await send(null)).res.status, 400, 'null payload is rejected cleanly');
+  assert.equal((await send({ messages: [] })).res.status, 400);
+  const tooLarge = await send({ messages: [{ role: 'user', text: 'A'.repeat(4 * 1024 * 1024) }] });
+  assert.equal(tooLarge.res.status, 413, 'oversized requests are not misreported as malformed JSON');
+  llm.stream = async function* () { throw new Error('model offline'); };
+  const failure = await send({ messages });
+  assert.equal(failure.frames.at(-2).message, 'model offline');
+  assert.equal(failure.frames.at(-1).reason, 'error');
+}
 
 async function main() {
   const host = await import('../index.js');
@@ -91,6 +151,7 @@ async function main() {
     },
   });
   assert.equal(routes.length, 1, 'the export route is registered');
+  await testChat(routes[0].handler, fakeLlm, fakeDefaultModel);
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-export-'));
   process.env.DSH_HOME = dir; // Keep the export log out of any installed profile.
@@ -308,11 +369,11 @@ async function main() {
     'a network error is reported as a failed check',
   );
 
-  console.log('PASS: host export directory resolution, single-thread export and folder shortcuts');
+  console.log('PASS: Host streaming, cancellation, models, backup formats, collision handling and directory resolution');
 }
 
 main().catch((error) => {
-  console.error('FAIL: host export directory resolution');
+  console.error('FAIL: Host checks');
   console.error(error && error.stack ? error.stack : error);
   process.exitCode = 1;
 });

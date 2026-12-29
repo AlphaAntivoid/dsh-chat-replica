@@ -283,6 +283,10 @@ window.__ModuleLoader__.load({
       'toast.fileUnsupported': '只支持文本类文件（代码、txt、md、csv 等）',
       'toast.imageUnsupported': '图片读取失败',
       'toast.fileLimit': '最多附带 50 个文件',
+      'toast.truncated': '发给模型的附件内容已截断，本地文件保持完整',
+      'error.chatTooLarge': '对话正文超过 4 MiB，请缩短消息或开启新对话',
+      'error.noModel': '请先选择可用模型，或在 DSH 中设置默认模型',
+      'error.noService': 'DSH 的模型服务不可用，请检查配置后重试',
       'file.reading': '正在读取 {name}…',
       'file.remove': '移除附件 {name}',
       'toast.network': '服务未响应，请稍后重试',
@@ -501,6 +505,10 @@ window.__ModuleLoader__.load({
       'toast.fileLimit': 'At most 50 attachments',
       'toast.network': 'The service did not respond — try again',
       'file.reading': 'Reading {name}…',
+      'toast.truncated': 'Only part of the attachments was sent to the model. Local files are unchanged.',
+      'error.chatTooLarge': 'Conversation text exceeds 4 MiB. Shorten the message or start a new chat.',
+      'error.noModel': 'Select an available model or set a default model in DSH.',
+      'error.noService': 'The DSH model service is unavailable. Check its settings and try again.',
       'file.remove': 'Remove attachment {name}',
       'error.incomplete': 'The response was interrupted. Please retry.',
       'error.empty': 'The model returned no answer. Please retry.',
@@ -879,6 +887,8 @@ window.__ModuleLoader__.load({
     const TEXT_FILE_LIMIT = 32 * 1024 * 1024;
     /** How much of one attachment is actually sent to the model. */
     const REQUEST_TEXT_LIMIT = 200 * 1024;
+    /** Match MAX_CHAT_BODY on the Host, including JSON escaping and history. */
+    const REQUEST_BODY_LIMIT = 4 * 1024 * 1024;
     /** Very large images are stored as-is instead of being decoded for resizing. */
     const IMAGE_SKIP_RESIZE_BYTES = 8 * 1024 * 1024;
     /** In-memory fallback when IndexedDB is unavailable (tests, private modes). */
@@ -5155,33 +5165,27 @@ window.__ModuleLoader__.load({
               .find(function (message) {
                 return message.role === 'user';
               });
-            const payload = {
+            const payload = await composeChatBody(history, {
               thinking: deepThinking === true,
               search: webSearch === true,
               ...(modelChoiceRef.current ? { model: modelChoiceRef.current } : {}),
-              query: lastUser && typeof lastUser.text === 'string' ? lastUser.text : '',
-              messages: await Promise.all(
-                history.map(async function (message) {
-                  return { role: message.role, text: await composeMessageText(message) };
-                }),
-              ),
-            };
+              query: lastUser && typeof lastUser.text === 'string' ? lastUser.text.trim().slice(0, 300) : '',
+            }, controller.signal);
             if (controller.signal.aborted) return;
+            if (payload === null) throw new Error(t('error.chatTooLarge'));
+            if (payload.truncated) showToast(t('toast.truncated'));
             const response = await fetch(`${API}/chat`, {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
-              body: JSON.stringify(payload),
+              body: payload.body,
               signal: controller.signal,
             });
             if (!response.ok) {
-              let detail = '';
-              try {
-                const body = await response.json();
-                detail = body.message || body.error || '';
-              } catch (error) {
-                detail = '';
-              }
-              throw new Error(detail || `HTTP ${response.status}`);
+              const body = await response.json().catch(() => ({}));
+              if (response.status === 413) throw new Error(t('error.chatTooLarge'));
+              if (body?.error === 'model-unavailable') throw new Error(t('error.noModel'));
+              if (body?.error === 'llm-unavailable') throw new Error(t('error.noService'));
+              throw new Error(body?.message || body?.error || `HTTP ${response.status}`);
             }
             for await (const frame of readChatFrames(response.body, controller.signal)) {
               if (controller.signal.aborted) break;
@@ -5266,7 +5270,7 @@ window.__ModuleLoader__.load({
             }
           }
         },
-        [patchMessage, t],
+        [patchMessage, showToast, t],
       );
 
       const send = useCallback(
@@ -7062,26 +7066,70 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** Fold attached file text into the one user turn the model receives. */
-    async function composeMessageText(message) {
-      const text = typeof message.text === 'string' ? message.text : '';
-      const parts = [];
-      if (message.images && message.images.length > 0) {
-        parts.push('【图片】' + message.images.map(function (image) { return image.name; }).join('、'));
+    /** Stop on a code-point boundary and account for both UTF-8 and JSON escapes. */
+    function filePrefix(content, budget) {
+      let end = 0;
+      let bytes = 0;
+      let encoded = 0;
+      for (const char of content) {
+        const code = char.codePointAt(0);
+        const width = code < 128 ? 1 : code < 2048 ? 2 : code < 65536 ? 3 : 4;
+        let cost = width;
+        if (code === 34 || code === 92) cost = 2; // escaped double quote or backslash
+        else if (code < 32) cost = code === 8 || code === 9 || code === 10 || code === 12 || code === 13 ? 2 : 6;
+        else if (code >= 0xd800 && code <= 0xdfff) cost = 6; // unpaired surrogate
+        if (bytes + width > REQUEST_TEXT_LIMIT || encoded + cost > budget) break;
+        end += char.length;
+        bytes += width;
+        encoded += cost;
       }
-      for (const file of Array.isArray(message.files) ? message.files : []) {
-        let content = typeof file.text === 'string' ? file.text : '';
-        if (content === '' && typeof file.fileId === 'string') {
-          const stored = await getStoredFileText(file.fileId);
-          if (typeof stored === 'string') content = stored;
+      return { text: content.slice(0, end), encoded, truncated: end < content.length };
+    }
+
+    /** Reserve all messages and file labels before sharing the remaining bytes among bodies. */
+    async function composeChatBody(history, options, signal) {
+      const notice = '\n…（已截断，完整文件保留在本地）';
+      const slots = [];
+      const turns = history.map(function (message) {
+        const parts = [];
+        if (message.images?.length) parts.push('【图片】' + message.images.map((image) => image.name).join('、'));
+        for (const file of message.files || []) {
+          const label = '【附件：' + file.name + '】';
+          const format = (text) => label + '\n' + text + '\n【附件结束】';
+          slots.push({ parts, index: parts.length, file, label, format });
+          parts.push(format(notice));
         }
-        if (content.length > REQUEST_TEXT_LIMIT) {
-          content = content.slice(0, REQUEST_TEXT_LIMIT) + '\n…（已截断，完整文件保留在本地）';
+        if (message.text) parts.push(message.text);
+        return { role: message.role, parts };
+      });
+      const serialize = () => JSON.stringify({
+        ...options,
+        messages: turns.map((turn) => ({ role: turn.role, text: turn.parts.join('\n\n') })),
+      });
+      const base = serialize();
+      let available = REQUEST_BODY_LIMIT - new TextEncoder().encode(base).length;
+      if (available < 0) return null;
+      if (!slots.length) return { body: base, truncated: false };
+
+      // Give small files their full share first. Read one body at a time so
+      // many large attachments never have to coexist in request memory.
+      const size = (slot) => slot.file.size ?? slot.file.text?.length ?? 0;
+      slots.sort((left, right) => size(left) - size(right));
+      let truncated = false;
+      for (let i = 0; i < slots.length; i += 1) {
+        if (signal.aborted) return null;
+        const { parts, index, file, label, format } = slots[i];
+        const content = file.text || (file.fileId ? await getStoredFileText(file.fileId) : '');
+        if (!content) {
+          parts[index] = label + (content === null ? '（内容不可用）' : '（无文本内容）');
+          continue;
         }
-        parts.push(content === '' ? `【附件：${file.name}】（内容保存在本地）` : `【附件：${file.name}】\n${content}\n【附件结束】`);
+        const prefix = filePrefix(content, Math.floor(available / (slots.length - i)));
+        available -= prefix.encoded;
+        truncated ||= prefix.truncated;
+        parts[index] = format(prefix.text + (prefix.truncated ? notice : ''));
       }
-      if (text !== '') parts.push(text);
-      return parts.join('\n\n');
+      return { body: serialize(), truncated };
     }
 
     /* -------------------------------------------------------------------- css */
