@@ -202,7 +202,8 @@ function renderTree(node, pathKey) {
   dom.element = element;
   dom.className = typeof node.props.className === 'string' ? node.props.className : '';
   element.dom = dom;
-  if (node.props.ref) node.props.ref.current = dom;
+  if (typeof node.props.ref === 'function') node.props.ref(dom);
+  else if (node.props.ref) node.props.ref.current = dom;
   return element;
 }
 
@@ -593,11 +594,16 @@ async function testTurns() {
     const data = Buffer.from('{"type":"reasoning","text":"分析"}\r\n{"type":"text","text":"你好"}\n');
     const split = data.indexOf('你') + 1;
     const session = mount({ 'deepseek-chat-ui.tts.v1': '{"auto":true}' }, {
-      AudioContext: class { close() {} },
+      AudioContext: class {
+        currentTime = 0;
+        createBuffer() { return { duration: 1 / 24000, copyToChannel() {} }; }
+        createBufferSource() { return { connect() {}, start() {} }; }
+        close() { this.state = 'closed'; }
+      },
       fetch: async (url, init) => {
         if (url === '/chat-replica/tts') {
           speech.push(JSON.parse(init.body).text);
-          return streamResponse();
+          return streamResponse(Uint8Array.of(0, 0));
         }
         if (url === '/chat-replica/chat') {
           return streamResponse(data.subarray(0, split), data.subarray(split),
@@ -614,6 +620,7 @@ async function testTurns() {
     assert(answer.text === '你好！' && answer.reasoning === '分析', 'split UTF-8 and reasoning are preserved');
     assert(answer.usage.outputTokens === 3, 'the usage frame survives');
     assert(speech.length === 1 && speech[0] === '你好！', 'auto-read speaks exactly the completed answer');
+    assert(!byClass(rerender(), 'cd-toast').length, 'a valid read-aloud response does not produce an error toast');
     unmount();
   }
 
@@ -942,6 +949,86 @@ async function testDraftReload() {
   console.log('PASS: draft text, files and images across restart, missing storage and interrupted reads');
 }
 
+function testSettingsKeyboard() {
+  const session = mount();
+  click(byClass(renderPanel(session), 'cd-settings')[0]);
+  const tabs = () => byClass(rerender(), 'cd-tab');
+  const panes = () => byClass(rerender(), 'cd-pane-slot');
+  const escape = () => emitDocument('keydown', { key: 'Escape', preventDefault() {} });
+  for (const index of [1, 0]) {
+    const trigger = byClass(rerender(), 'cd-select')[index];
+    click(trigger);
+    assert(byClass(rerender(), 'cd-select-menu').length === 1, 'settings option list opens');
+    escape();
+    assert(byClass(rerender(), 'cd-sheet').length === 1 && !byClass(rerender(), 'cd-select-menu').length,
+      'Escape closes the topmost list without closing settings');
+    assert(trigger.dom.focused, 'focus returns to the list trigger');
+  }
+  assert(tabs()[0].props.tabIndex === 0 && tabs()[1].props.tabIndex === -1, 'only the selected settings tab is tabbable');
+  assert(panes()[1].dom.inert && panes()[1].props['aria-hidden'] === 'true', 'the off-screen data controls are inert');
+  const press = (i, key) => tabs()[i].props.onKeyDown({ key, preventDefault() {} });
+  press(0, 'ArrowRight');
+  assert(tabs()[1].dom.focused && tabs()[1].props['aria-selected'] === 'true', 'Right moves focus and activates Data');
+  assert(panes()[0].dom.inert && !panes()[1].dom.inert && panes()[1].props['aria-labelledby'] === tabs()[1].props.id,
+    'the data tab exposes just its own panel');
+  assert(tabs()[1].props['aria-controls'] === panes()[1].props.id, 'the selected tab points at its panel');
+  press(1, 'Home');
+  assert(tabs()[0].props['aria-selected'] === 'true', 'Home returns to General');
+  press(0, 'End');
+  press(1, 'ArrowLeft');
+  assert(!panes()[0].dom.inert && panes()[1].dom.inert, 'Left restores the General controls');
+  escape();
+  assert(!byClass(rerender(), 'cd-sheet').length, 'a final Escape closes settings');
+  unmount();
+  console.log('PASS: settings keyboard tabs, hidden actions and nested Escape');
+}
+
+async function testReadAloud() {
+  const samples = [];
+  const calls = [];
+  let closed = 0;
+  class AudioContext {
+    currentTime = 0;
+    createBuffer(channels, frames, rate) {
+      return { duration: frames / rate, copyToChannel(data) { samples.push(...data); } };
+    }
+    createBufferSource() { return { connect() {}, start() {} }; }
+    close() { this.state = 'closed'; closed++; }
+  }
+  const chat = chatFetch(() => streamResponse('{"type":"text","text":"朗读测试"}\n{"type":"done"}\n'));
+  const session = mount({}, {
+    AudioContext,
+    fetch: (url, init) => url !== '/chat-replica/tts' ? chat(url, init)
+      : new Promise((resolve) => calls.push({ resolve, signal: init.signal })),
+  });
+  renderPanel(session);
+  sendText('语音检查');
+  await settle();
+  const action = (title) => byClass(rerender(), 'cd-act').find((button) => button.props.title === title);
+  click(action('朗读'));
+  calls[0].resolve({ ok: false, json: async () => ({ error: 'no-key', message: '没有可用的 DeepSeek API Key' }) });
+  await settle();
+  assert(textOf(byClass(rerender(), 'cd-toast')[0]).includes('API Key') && closed === 1,
+    'the Host error code selects the missing-key hint even with a localized message');
+  click(action('朗读'));
+  calls[1].resolve(streamResponse());
+  await settle();
+  assert(textOf(byClass(rerender(), 'cd-toast')[0]).includes('朗读失败') && closed === 2,
+    'an empty successful audio response reports a failure and releases the player');
+  click(action('朗读'));
+  click(action('停止朗读'));
+  click(action('朗读'));
+  calls[2].resolve({ ok: false, json: async () => ({ error: 'no-key' }) });
+  calls[3].resolve(streamResponse(Uint8Array.of(0), Uint8Array.of(128, 0), Uint8Array.of(64)));
+  await settle();
+  assert(samples.join() === '-1,0.5', 'split little-endian PCM samples keep their original values');
+  assert(calls[2].signal.aborted && !calls[3].signal.aborted && action('停止朗读'),
+    'an old cancelled read cannot stop the current one');
+  unmount();
+  assert(calls[3].signal.aborted && closed === 4, 'unmount stops outstanding speech and closes its audio context');
+  console.log('PASS: read-aloud errors, empty audio, split PCM and cancellation');
+}
+
 async function testVoice() {
   let now = 1700000000000;
   let finishAsr;
@@ -1091,6 +1178,8 @@ async function main() {
   await testTurns();
   await testDrafts();
   await testDraftReload();
+  testSettingsKeyboard();
+  await testReadAloud();
   await testVoice();
   await testBackups();
   await testRequestSize();

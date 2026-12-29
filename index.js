@@ -399,22 +399,30 @@ async function transcribe(req, res, ctx, url) {
     return sendBodyError(res, error);
   }
   if (audio.length < 64) return sendJson(res, 400, { error: 'audio-too-short' });
+  if (res.destroyed || res.writableEnded) return;
   const language = url.searchParams.get('lang') ?? 'zh';
   const speech = ctx.get('speechToText');
-  if (speech !== undefined) {
-    try {
-      const spec = speech.resolve({ audio: new Uint8Array(audio), language });
-      const result = await speech.transcribe(spec, new AbortController().signal);
-      return sendJson(res, 200, { text: result?.text ?? '' });
-    } catch (error) {
-      /* fall through to the App bridge: both are the same on-device engine */
-    }
-  }
+  const abort = new AbortController();
+  const onClose = () => abort.abort();
+  res.on('close', onClose);
   try {
-    const result = await bridgeTranscribe(audio, language);
-    sendJson(res, 200, { text: result.text, source: 'device-bridge' });
+    if (speech !== undefined) {
+      try {
+        const spec = speech.resolve({ audio: new Uint8Array(audio), language });
+        const result = await speech.transcribe(spec, abort.signal);
+        if (abort.signal.aborted) return;
+        return sendJson(res, 200, { text: result?.text ?? '' });
+      } catch (error) {
+        // A disconnect must not start a second transcription on the device.
+        if (abort.signal.aborted) return;
+      }
+    }
+    const result = await bridgeTranscribe(audio, language, abort.signal);
+    if (!abort.signal.aborted) sendJson(res, 200, { text: result.text, source: 'device-bridge' });
   } catch (error) {
-    sendJson(res, 502, { error: 'asr-failed', message: messageOf(error) });
+    if (!abort.signal.aborted) sendJson(res, 502, { error: 'asr-failed', message: messageOf(error) });
+  } finally {
+    res.off('close', onClose);
   }
 }
 
@@ -448,7 +456,7 @@ function bridgeConfig() {
 }
 
 /** Send one 16 kHz PCM16 WAV to the App and return its transcript. */
-function bridgeTranscribe(audio, language) {
+function bridgeTranscribe(audio, language, signal) {
   const { token, port } = bridgeConfig();
   if (token === '' || port === 0) return Promise.reject(new Error('语音桥不可用'));
   if (audio.length < 44 || audio.toString('ascii', 0, 4) !== 'RIFF') {
@@ -460,6 +468,7 @@ function bridgeTranscribe(audio, language) {
         host: '127.0.0.1',
         port,
         method: 'POST',
+        signal,
         path: `/device/asr?language=${encodeURIComponent(language)}`,
         headers: {
           'x-device-token': token,
@@ -470,6 +479,7 @@ function bridgeTranscribe(audio, language) {
       },
       (response) => {
         const chunks = [];
+        response.on('error', reject);
         response.on('data', (chunk) => chunks.push(chunk));
         response.on('end', () => {
           const text = Buffer.concat(chunks).toString('utf8').trim();
@@ -1078,25 +1088,29 @@ async function speak(req, res, ctx) {
   } catch (error) {
     return sendBodyError(res, error);
   }
-  const text = typeof payload.text === 'string' ? payload.text.trim().slice(0, 8000) : '';
+  const text = typeof payload?.text === 'string' ? payload.text.trim().slice(0, 8000) : '';
   if (text === '') return sendJson(res, 400, { error: 'empty-text' });
+  if (res.destroyed || res.writableEnded) return;
   const voice = TTS_VOICES.has(payload.voice) ? payload.voice : 'stella';
-
-  const key = await resolveApiKey(ctx);
-  if (key === '') return sendJson(res, 503, { error: 'no-key', message: '没有可用的 DeepSeek API Key' });
 
   const abort = new AbortController();
   const onClose = () => abort.abort();
   res.on('close', onClose);
   try {
+    const key = await resolveApiKey(ctx);
+    if (abort.signal.aborted) return;
+    if (key === '') return sendJson(res, 503, { error: 'no-key', message: '没有可用的 DeepSeek API Key' });
+
     const upstream = await fetch(TTS_URL, {
       method: 'POST',
       headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
       body: JSON.stringify({ text, voice_id: voice, format: 'pcm', filter_markdown: true }),
       signal: abort.signal,
     });
+    if (abort.signal.aborted) return;
     if (!upstream.ok) {
       const detail = await upstream.text().catch(() => '');
+      if (abort.signal.aborted) return;
       return sendJson(res, 502, {
         error: 'tts-failed',
         status: upstream.status,
@@ -1111,6 +1125,7 @@ async function speak(req, res, ctx) {
     });
     await pipeline(Readable.fromWeb(upstream.body), res);
   } catch (error) {
+    if (abort.signal.aborted) return;
     if (!res.headersSent) return sendJson(res, 502, { error: 'tts-failed', message: messageOf(error) });
     if (!res.writableEnded) res.end();
   } finally {

@@ -2433,10 +2433,6 @@ window.__ModuleLoader__.load({
 
     /**
      * 设置面板：通用设置（主题 / 语言）与数据管理（导入 / 导出 / 删除）。
-     * 导出位置用内嵌的文件浏览视图选择，避免依赖系统文件选择器。
-     */
-    /**
-     * 设置面板：通用设置（主题 / 语言）与数据管理（导入 / 导出 / 删除）。
      * 布局参照 DeepSeek 设置：顶部分类 tab、主题卡片、右侧动作按钮；
      * 导出位置用内嵌的文件浏览视图选择。
      */
@@ -2445,6 +2441,13 @@ window.__ModuleLoader__.load({
       const themeService = props.themeService;
       const localeService = props.localeService;
       const [tab, setTab] = useState('general');
+      const [panelId] = useState(() => newId('chat-settings-'));
+      const generalTabRef = useRef(null);
+      const dataTabRef = useRef(null);
+      const listRef = useRef(null);
+      const changeDirRef = useRef(null);
+      const deleteAllRef = useRef(null);
+      const closeRef = useRef(null);
       const [drag, setDrag] = useState(null);
       const dragRef = useRef(null);
       const tabIndex = tab === 'data' ? 1 : 0;
@@ -2492,10 +2495,34 @@ window.__ModuleLoader__.load({
         [],
       );
 
+      useEffect(function () {
+        const trigger = document.activeElement;
+        generalTabRef.current?.focus({ preventScroll: true });
+        return () => trigger?.focus?.({ preventScroll: true });
+      }, []);
+
+      useEffect(function () {
+        if (!menu) return;
+        const trigger = menu.kind === 'voice' ? voiceRef.current : languageRef.current;
+        listRef.current?.querySelector?.('[aria-selected="true"]')?.focus({ preventScroll: true });
+        return () => trigger?.focus({ preventScroll: true });
+      }, [menu]);
+
+      const previousView = useRef(view);
+      const wasConfirming = useRef(false);
+      useEffect(function () {
+        if (wasConfirming.current && !confirming) deleteAllRef.current?.focus();
+        if (previousView.current !== view) {
+          (view === 'browse' ? closeRef : changeDirRef).current?.focus();
+        }
+        previousView.current = view;
+        wasConfirming.current = confirming;
+      }, [confirming, view]);
+
       useEffect(
         function () {
           const onKey = function (event) {
-            if (event.key !== 'Escape') return;
+            if (event.key !== 'Escape' || isComposing(event)) return;
             if (confirming) setConfirming(false);
             else if (view === 'browse') setView('main');
             else if (menu !== null) setMenu(null);
@@ -2506,8 +2533,24 @@ window.__ModuleLoader__.load({
             document.removeEventListener('keydown', onKey);
           };
         },
-        [confirming, view, props.onClose],
+        [confirming, view, menu, props.onClose],
       );
+
+      // Keep Tab inside the topmost surface, including the confirmation dialog.
+      const onDialogKey = function (event) {
+        if (event.key !== 'Tab') return;
+        const modal = event.currentTarget;
+        const scope = modal.querySelector('.cd-confirm, .cd-select-menu') || modal;
+        const controls = Array.from(scope.querySelectorAll('button:enabled, a[href], input:enabled'))
+          .filter((node) => node.tabIndex >= 0 && !node.closest('[inert], [aria-hidden="true"]'));
+        if (!controls.length) return;
+        const first = controls[0];
+        const last = controls[controls.length - 1];
+        if (!controls.includes(event.target) || event.target === (event.shiftKey ? first : last)) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus();
+        }
+      };
 
       const chooseTheme = function (id) {
         setPreference(id);
@@ -2656,6 +2699,11 @@ window.__ModuleLoader__.load({
             ];
       const currentLocale = locale === 'en' ? t('language.en') : t('language.zh');
 
+      const selectTab = function (id) {
+        setTab(id);
+        setMenu(null);
+        setStatus(null);
+      };
       const tabButton = function (id, label, icon) {
         const active = tab === id;
         return h(
@@ -2664,17 +2712,39 @@ window.__ModuleLoader__.load({
             key: id,
             type: 'button',
             role: 'tab',
+            ref: id === 'data' ? dataTabRef : generalTabRef,
+            id: panelId + '-tab-' + id,
+            tabIndex: active ? 0 : -1,
+            'aria-controls': panelId + '-' + id,
             'aria-selected': active ? 'true' : 'false',
             className: 'cd-tab' + (active ? ' cd-tab-on' : ''),
-            onClick: function () {
-              setTab(id);
-              setMenu(null);
-              setStatus(null);
+            onClick: () => selectTab(id),
+            onKeyDown: function (event) {
+              if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+              event.preventDefault();
+              const next = event.key === 'Home' ? 'general' : event.key === 'End' ? 'data'
+                : id === 'general' ? 'data' : 'general';
+              selectTab(next);
+              (next === 'data' ? dataTabRef : generalTabRef).current?.focus();
             },
           },
           h(Icon, { name: icon, size: 17 }),
           h('span', null, label),
         );
+      };
+
+      const pane = function (id, contents) {
+        const hidden = tab !== id;
+        return h('div', {
+          className: 'cd-pane-slot',
+          role: 'tabpanel',
+          id: panelId + '-' + id,
+          'aria-labelledby': panelId + '-tab-' + id,
+          'aria-hidden': hidden ? 'true' : undefined,
+          // Both panes stay mounted for swipe transitions. React 18 and 19
+          // handle the inert attribute differently, so set the DOM property.
+          ref: function (node) { if (node) node.inert = hidden; },
+        }, contents);
       };
 
       /** Horizontal swipe between the two panes, mirroring the tab buttons. */
@@ -2713,15 +2783,8 @@ window.__ModuleLoader__.load({
         setDrag(null);
         if (!start || start.mode !== 'x') return;
         const threshold = Math.min(96, start.width * 0.22);
-        if (start.dx <= -threshold && tabIndex === 0) {
-          setMenu(null);
-          setStatus(null);
-          setTab('data');
-        } else if (start.dx >= threshold && tabIndex === 1) {
-          setMenu(null);
-          setStatus(null);
-          setTab('general');
-        }
+        if (start.dx <= -threshold && tabIndex === 0) selectTab('data');
+        else if (start.dx >= threshold && tabIndex === 1) selectTab('general');
       };
 
       const updateHint = function () {
@@ -2946,6 +3009,7 @@ window.__ModuleLoader__.load({
                   {
                     type: 'button',
                     className: 'cd-pill-btn' + (row.danger ? ' cd-pill-btn-danger' : ''),
+                    ref: row.danger ? deleteAllRef : row.key === 'location' ? changeDirRef : undefined,
                     disabled: row.disabled === true,
                     onClick: row.onClick,
                   },
@@ -3088,7 +3152,7 @@ window.__ModuleLoader__.load({
 
       return h(
         'div',
-        { className: 'cd-modal' },
+        { className: 'cd-modal', onKeyDown: onDialogKey },
         h('div', { className: 'cd-modal-mask', onClick: props.onClose }),
         h(
           'section',
@@ -3100,6 +3164,7 @@ window.__ModuleLoader__.load({
             h(
               'button',
               {
+                ref: closeRef,
                 type: 'button',
                 className: 'cd-iconbtn cd-iconbtn-sm',
                 title: t('action.close'),
@@ -3138,8 +3203,8 @@ window.__ModuleLoader__.load({
                         transition: drag === null ? undefined : 'none',
                       },
                     },
-                    h('div', { className: 'cd-pane-slot' }, renderGeneral()),
-                    h('div', { className: 'cd-pane-slot' }, renderData()),
+                    pane('general', renderGeneral()),
+                    pane('data', renderData()),
                   ),
                 ),
               ),
@@ -3187,6 +3252,18 @@ window.__ModuleLoader__.load({
                   {
                     className: 'cd-select-menu' + (menu.openUp ? ' cd-select-menu-up' : ''),
                     role: 'listbox',
+                    ref: listRef,
+                    'aria-label': t(menu.kind === 'voice' ? 'settings.ttsVoice' : 'settings.language'),
+                    onKeyDown: function (event) {
+                      if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+                      const choices = Array.from(event.currentTarget.querySelectorAll('[role="option"]'));
+                      if (!choices.length) return;
+                      event.preventDefault();
+                      const offset = event.key === 'ArrowUp' ? -1 : 1;
+                      const next = event.key === 'Home' ? 0 : event.key === 'End' ? choices.length - 1
+                        : (choices.indexOf(event.target) + offset + choices.length) % choices.length;
+                      choices[next].focus();
+                    },
                     style: Object.assign(
                       {
                         right: menu.right + 'px',
@@ -3268,6 +3345,7 @@ window.__ModuleLoader__.load({
                       {
                         type: 'button',
                         className: 'cd-btn',
+                        autoFocus: true,
                         onClick: function () {
                           setConfirming(false);
                         },
@@ -5157,16 +5235,18 @@ window.__ModuleLoader__.load({
               let detail = '';
               try {
                 const body = await response.json();
-                detail = body.message || body.error || '';
+                detail = body.error || body.message || '';
               } catch (error) {
                 detail = '';
               }
               throw new Error(detail || 'HTTP ' + response.status);
             }
+            if (controller.signal.aborted) return;
             const reader = response.body.getReader();
             let carry = null;
             for (;;) {
               const step = await reader.read();
+              if (controller.signal.aborted) return;
               if (step.done) break;
               let bytes = step.value;
               if (carry !== null) {
@@ -5189,6 +5269,7 @@ window.__ModuleLoader__.load({
               }
               scheduleSamples(state, samples);
             }
+            if (state.nextTime === 0) throw new Error('tts-empty');
             const poll = function () {
               if (speechRef.current !== state) return;
               if (state.context.state === 'closed') return;
@@ -5202,8 +5283,7 @@ window.__ModuleLoader__.load({
           } catch (error) {
             if (controller.signal.aborted) return;
             stopSpeaking();
-            const message_ = String(error && error.message ? error.message : error);
-            showToast(message_.indexOf('no-key') >= 0 ? t('toast.ttsNoKey') : t('toast.ttsFailed'));
+            showToast(t(error?.message === 'no-key' ? 'toast.ttsNoKey' : 'toast.ttsFailed'));
           }
         },
         [showToast, stopSpeaking, t],
@@ -7470,7 +7550,7 @@ body[data-ds-dark-theme] .cd-send:disabled{opacity:.55}
 .cd-tab:hover{background:var(--dsw-alias-interactive-bg-hover)}
 .cd-tab-on{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
 .cd-tab:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
-.cd-panes{overflow:hidden;touch-action:pan-y}
+.cd-panes{overflow:clip;touch-action:pan-y}
 .cd-track{display:flex;width:200%;transition:transform .24s linear;will-change:transform}
 .cd-pane-slot{flex:0 0 50%;width:50%;min-width:0}
 .cd-pane{display:flex;flex-direction:column}

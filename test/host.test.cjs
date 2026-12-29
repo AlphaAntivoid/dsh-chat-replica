@@ -8,7 +8,7 @@
 const assert = require('node:assert/strict');
 const os = require('node:os');
 const fs = require('node:fs');
-const { Readable } = require('node:stream');
+const { Readable, Writable } = require('node:stream');
 const { EventEmitter } = require('node:events');
 const path = require('node:path');
 
@@ -73,6 +73,83 @@ async function testChat(handler, llm, defaultModel) {
   assert.equal(failure.frames.at(-1).reason, 'error');
 }
 
+/** Exercise audio routes without opening a microphone or calling a service. */
+async function testAudio(handler, services) {
+  const post = async (name, input, onReady) => {
+    const bytes = Buffer.isBuffer(input) ? input : Buffer.from(JSON.stringify(input));
+    const request = Readable.from([bytes]);
+    request.method = 'POST';
+    request.url = '/chat-replica/' + name;
+    const chunks = [];
+    const response = new Writable({
+      write(chunk, encoding, done) { chunks.push(chunk); done(); },
+    });
+    response.writeHead = (status, headers) => {
+      response.status = status;
+      response.headers = headers;
+      response.headersSent = true;
+    };
+    if (onReady) onReady(response);
+    await handler(request, response);
+    return { status: response.status, headers: response.headers, data: Buffer.concat(chunks) };
+  };
+  const audio = Buffer.alloc(128);
+  assert.equal((await post('transcribe', Buffer.alloc(20))).status, 400);
+  let signal;
+  let received;
+  let close;
+  services.speechToText = {
+    resolve(spec) { return spec; },
+    async transcribe(spec, abortSignal) {
+      received = spec;
+      signal = abortSignal;
+      if (close) close();
+      return { text: 'synthetic transcript' };
+    },
+  };
+  const transcript = await post('transcribe?lang=en', audio);
+  assert.equal(received.language, 'en');
+  assert.equal(received.audio.length, audio.length);
+  assert.equal(transcript.status, 200);
+  assert.equal(JSON.parse(transcript.data).text, 'synthetic transcript');
+  const cancelled = await post('transcribe?lang=en', audio, (res) => { close = () => res.emit('close'); });
+  assert(signal.aborted, 'closing the response cancels an in-progress speech provider');
+  assert.equal(cancelled.status, undefined, 'no late transcript is written after disconnect');
+  delete services.speechToText;
+
+  assert.equal((await post('tts', null)).status, 400);
+  assert.equal((await post('tts', { text: ' ' })).status, 400);
+  const missing = await post('tts', { text: 'hello' });
+  assert.equal(missing.status, 503);
+  assert.equal(JSON.parse(missing.data).error, 'no-key');
+  const fetch = globalThis.fetch;
+  const requests = [];
+  const pcm = Buffer.from([0, 0, 10, 0]);
+  services.credentials = { resolve: async () => ({ value: 'test-only' }) };
+  try {
+    globalThis.fetch = async (url, init) => {
+      requests.push(JSON.parse(init.body));
+      return new Response(pcm, { headers: { 'content-type': 'audio/pcm' } });
+    };
+    const played = await post('tts', { text: ' hello ', voice: 'tide' });
+    assert.equal(played.status, 200);
+    assert.equal(played.headers['x-sample-rate'], '24000');
+    assert.deepEqual(played.data, pcm);
+    assert.deepEqual(requests[0], { text: 'hello', voice_id: 'tide', format: 'pcm', filter_markdown: true });
+    await post('tts', { text: 'fallback', voice: 'unknown' });
+    assert.equal(requests[1].voice_id, 'stella');
+    const abandoned = await post('tts', { text: 'cancel' }, (res) => {
+      services.credentials.resolve = async () => { res.emit('close'); return { value: 'test-only' }; };
+    });
+    assert.equal(requests.length, 2, 'closing during setup never starts an obsolete synthesis request');
+    assert.equal(abandoned.status, undefined);
+  } finally {
+    globalThis.fetch = fetch;
+    delete services.credentials;
+  }
+  console.log('PASS: Host read-aloud, transcription and cancellation with isolated providers');
+}
+
 async function main() {
   const host = await import('../index.js');
   assert.equal(typeof host.apply, 'function', 'the Host half still exports apply()');
@@ -134,6 +211,7 @@ async function main() {
     currentSelection: () => ({ provider: 'deepseek', model: 'deepseek-chat' }),
   };
   const routes = [];
+  const services = {};
   host.apply({
     effect: (factory) => {
       factory();
@@ -147,11 +225,12 @@ async function main() {
     get: (name) => {
       if (name === 'llm') return fakeLlm;
       if (name === 'agentDefaultModel') return fakeDefaultModel;
-      return undefined;
+      return services[name];
     },
   });
   assert.equal(routes.length, 1, 'the export route is registered');
   await testChat(routes[0].handler, fakeLlm, fakeDefaultModel);
+  await testAudio(routes[0].handler, services);
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-export-'));
   process.env.DSH_HOME = dir; // Keep the export log out of any installed profile.

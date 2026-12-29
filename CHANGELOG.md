@@ -15,6 +15,8 @@ Every version keeps a Chinese and an English section together; `scripts/release-
 - 生成期间上翻阅读时保持滚动位置。单轮用量跟随点击的回答，统计首 token 时间时排除搜索状态，输出速度只使用有计时和输出记录的轮次
 - 附件和语音转写各自跟随原草稿。文件读取中禁止发送，拼音选词不会提前提交，窄屏长模型名不再遮挡控制按钮
 - 重开面板或重启 DSH 后恢复未发送的文本和图片附件。读取中断或本地内容丢失时标明失效附件，避免漏发
+- 设置支持方向键切换标签。Tab 跳过隐藏的操作，Esc 先收起语言或音色菜单，再关闭设置
+- 缺少朗读凭据或音频为空时显示提示。取消朗读或转写请求时，Host 会停止对应的后台任务
 - 附件按 UTF-8 字节截断，计入整个请求的 4 MiB 上限。DSH 未设默认模型时仍可使用手动选择的可用模型
 - 重名导出自动编号。JSON 保留思考内容、耗时与上下文统计。导入区分同一提问的不同回答，存储写入失败时保留当前列表并提示
 - 新增流式对话、附件、语音、备份和 Host 路由回归测试
@@ -28,6 +30,8 @@ Every version keeps a Chinese and an English section together; `scripts/release-
 - Fixed stream completion, auto-read and cancellation races. Interrupted answers keep their partial text and offer a retry.
 - Scrolling up pauses automatic following. Usage panels show the selected turn. Search status no longer counts as a first token, and output speed pairs tokens with measured durations.
 - Unsent text files and images return to the right draft after a restart. Missing or interrupted attachments are marked and block sending until removed.
+- Arrow keys switch Settings tabs. Tab skips hidden actions. Escape closes a language or voice list before closing Settings.
+- Missing read-aloud credentials and empty audio now show an error. Disconnecting cancels pending speech synthesis and transcription requests.
 - Attachments and transcripts stay with their original drafts. File reads and IME composition prevent premature sends. Long model names leave the controls usable on narrow screens.
 - Attachment excerpts respect UTF-8 byte limits and the 4 MiB request budget. Explicit model choices work without a profile default.
 - Repeated exports receive unique filenames. JSON restores reasoning, timings and context statistics. Import keeps different answers to the same question and reports storage failures before changing the list.
