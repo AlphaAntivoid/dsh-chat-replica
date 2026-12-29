@@ -369,7 +369,10 @@ function mount(storageSeed, options) {
     addEventListener(name, handler) {
       windowListeners.set(name, (windowListeners.get(name) || []).concat([handler]));
     },
-    removeEventListener() {},
+    removeEventListener(name, handler) {
+      windowListeners.set(name, (windowListeners.get(name) || []).filter((item) => item !== handler));
+    },
+    AudioContext: options?.AudioContext,
   };
   const sandbox = {
     window,
@@ -388,11 +391,12 @@ function mount(storageSeed, options) {
     TextDecoder,
     TextEncoder,
     URL,
-    navigator: {},
+    navigator: options?.navigator || {},
   };
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
-  vm.runInContext(SOURCE, sandbox, { filename: FILE });
+  // Match module execution, including errors for accidentally undeclared variables.
+  vm.runInContext("'use strict';\n" + SOURCE, sandbox, { filename: FILE });
   if (!captured) throw new Error('module loader was never called');
 
   const plugin = captured.factory((id) => {
@@ -496,6 +500,35 @@ function storedThreads(storage) {
 }
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+function sendText(text) {
+  byClass(rerender(), 'cd-ta')[0].props.onChange({ target: { value: text } });
+  click(byClass(rerender(), 'cd-send')[0]);
+}
+
+function savedSession(session) {
+  session.emitWindow('pagehide', {});
+  return storedThreads(session.storage).find((item) => item.id === session.storage.get('deepseek-chat-ui.active.v1'));
+}
+
+/** Feed real UTF-8 chunks through the client reader, without a model or network. */
+function streamResponse(...chunks) {
+  const stream = new ReadableStream({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+      controller.close();
+    },
+  });
+  return { ok: true, body: stream };
+}
+
+function chatFetch(chat) {
+  return async (url, init) => {
+    if (url === '/chat-replica/chat') return chat(JSON.parse(init.body), init.signal);
+    return { ok: true, json: async () => ({}) };
+  };
+}
 
 /** Build a minimal stored-entry ZIP so the official-export importer can be tested. */
 function makeStoredZip(entries) {
@@ -550,7 +583,155 @@ function makeStoredZip(entries) {
   return total.buffer;
 }
 
+async function testTurns() {
+  // A multibyte character can straddle packets. The final line need not end in LF.
+  {
+    const speech = [];
+    const data = Buffer.from('{"type":"reasoning","text":"分析"}\r\n{"type":"text","text":"你好"}\n');
+    const split = data.indexOf('你') + 1;
+    const session = mount({ 'deepseek-chat-ui.tts.v1': '{"auto":true}' }, {
+      AudioContext: class { close() {} },
+      fetch: async (url, init) => {
+        if (url === '/chat-replica/tts') {
+          speech.push(JSON.parse(init.body).text);
+          return streamResponse();
+        }
+        if (url === '/chat-replica/chat') {
+          return streamResponse(data.subarray(0, split), data.subarray(split),
+            '{"type":"text","text":"！"}\n{"type":"usage","usage":{"outputTokens":3}}\n{"type":"done"}');
+        }
+        return { ok: true, json: async () => ({}) };
+      },
+    });
+    renderPanel(session);
+    sendText('请回答');
+    await settle();
+    const answer = savedSession(session).messages.at(-1);
+    assert(!answer.error, 'a successful stream never produces an error: ' + answer.error);
+    assert(answer.text === '你好！' && answer.reasoning === '分析', 'split UTF-8 and reasoning are preserved');
+    assert(answer.usage.outputTokens === 3, 'the usage frame survives');
+    assert(speech.length === 1 && speech[0] === '你好！', 'auto-read speaks exactly the completed answer');
+    unmount();
+  }
+
+  {
+    const session = mount({}, {
+      fetch: chatFetch(() => streamResponse('{"type":"text","text":"部分内容"}\n{"type":"error","message":"连接中断"}')),
+    });
+    renderPanel(session);
+    sendText('出错');
+    await settle();
+    const answer = savedSession(session).messages.at(-1);
+    assert(answer.text === '部分内容' && answer.error === '连接中断', 'a final error without LF keeps partial text');
+    assert(byClass(rerender(), 'cd-retry').length === 1, 'an interrupted turn can be retried');
+    unmount();
+  }
+
+  {
+    const calls = [];
+    const session = mount({}, {
+      fetch: chatFetch((payload, signal) => new Promise((resolve) => calls.push({ resolve, signal }))),
+    });
+    renderPanel(session);
+    sendText('旧请求');
+    await settle();
+    click(byClass(rerender(), 'cd-send')[0]);
+    sendText('新请求');
+    await settle();
+    assert(calls.length === 2 && calls[0].signal.aborted, 'stop allows a new request before the old fetch settles');
+    calls[0].resolve(streamResponse('{"type":"text","text":"过期响应"}\n{"type":"done"}\n'));
+    await settle();
+    const messages = savedSession(session).messages;
+    assert(messages[1].stopped && !messages[1].text, 'late data does not revive an aborted answer');
+    assert(byClass(rerender(), 'cd-send')[0].props.title === '停止生成', 'late cleanup keeps the new stop button');
+    click(byClass(rerender(), 'cd-send')[0]);
+    assert(calls[1].signal.aborted, 'stop still reaches the current request');
+    calls[1].resolve(streamResponse());
+    await settle();
+    unmount();
+  }
+  console.log('PASS: streaming, auto-read, error frames and rapid stop/resend');
+
+  // An earlier answer has its own usage and prompt. Retrying it must not cut
+  // later questions out of the original conversation.
+  for (const failed of [false, true]) {
+    const requests = [];
+    const source = {
+      id: 'original', title: '多轮测试', updatedAt: 1700000000000, pinnedAt: 1700000000000,
+      messages: [
+        { id: 'q1', role: 'user', text: '第一问' },
+        { id: 'a1', role: 'assistant', text: '第一答', usage: { inputTokens: 123, outputTokens: 45 },
+          ...(failed ? { error: '中断' } : {}) },
+        { id: 'q2', role: 'user', text: '第二问' },
+        { id: 'a2', role: 'assistant', text: '第二答', usage: { inputTokens: 720, outputTokens: 78 } },
+      ],
+    };
+    const session = mount({
+      'deepseek-chat-ui.threads.v1': JSON.stringify([source]),
+      'deepseek-chat-ui.active.v1': source.id,
+      'deepseek-chat-ui.context-window.v1': '1000',
+    }, {
+      fetch: chatFetch((payload) => {
+        requests.push(payload);
+        return streamResponse('{"type":"text","text":"新版回答"}\n{"type":"done"}\n');
+      }),
+    });
+    let tree = renderPanel(session);
+    click(byClass(tree, 'cd-turn-usage')[0]);
+    const panel = textOf(byClass(rerender(), 'cd-usage-panel')[0]);
+    assert(panel.includes('123') && panel.includes('45') && !panel.includes('720'), 'the clicked turn owns its panel: ' + panel);
+    session.emitWindow('keydown', { key: 'Escape' });
+    tree = rerender();
+    assert(byClass(tree, 'cd-meter')[0]?.props.title?.includes('80%'), 'context still follows the latest turn');
+    const first = byClass(tree, 'cd-assistant')[0];
+    click(failed ? byClass(first, 'cd-retry')[0] : byClass(first, 'cd-act').at(-1));
+    await settle();
+    const fork = savedSession(session);
+    assert(requests.length === 1 && requests[0].messages.length === 1 && requests[0].query === '第一问',
+      'retry sends only the history leading to this answer');
+    assert(fork.id !== source.id && !fork.pinnedAt && fork.messages.length === 2, 'a historical retry makes an unpinned fork');
+    assert(fork.messages[1].text === '新版回答', 'the new answer arrives in the fork');
+    const original = storedThreads(session.storage).find((item) => item.id === source.id);
+    assert(JSON.stringify(original) === JSON.stringify(source), 'all later turns remain intact in the source');
+    click(byClass(byClass(rerender(), 'cd-assistant')[0], 'cd-act').at(-1));
+    await settle();
+    assert(savedSession(session).id === fork.id && storedThreads(session.storage).length === 2,
+      'regenerating the latest answer keeps the conversation');
+    unmount();
+  }
+  console.log('PASS: per-turn usage, historical regenerate/retry and latest-answer regeneration');
+
+  {
+    let feed;
+    const session = mount({}, {
+      fetch: chatFetch(() => ({ ok: true, body: new ReadableStream({ start(c) { feed = c; } }) })),
+    });
+    renderPanel(session);
+    sendText('长回答');
+    await settle();
+    const body = byClass(rerender(), 'cd-body')[0];
+    Object.assign(body.dom, { scrollHeight: 2000, clientHeight: 500, scrollTop: 300 });
+    body.props.onScroll({ currentTarget: body.dom });
+    feed.enqueue(Buffer.from('{"type":"text","text":"正文"}\n'));
+    await settle();
+    assert(body.dom.scrollTop === 300, 'a new token does not pull the reader away from an earlier message');
+    assert(hasClass(byClass(rerender(), 'cd-jump')[0], 'cd-jump-on'), 'jump to bottom remains available');
+    click(byClass(rerender(), 'cd-jump')[0]);
+    body.dom.scrollHeight += 60;
+    feed.enqueue(Buffer.from('{"type":"text","text":"继续"}\n'));
+    await settle();
+    assert(body.dom.scrollTop >= 1560, 'jump to bottom resumes following the stream');
+    feed.close();
+    await settle();
+    const partial = savedSession(session).messages.at(-1);
+    assert(partial.text === '正文继续' && partial.error?.includes('中断'), 'EOF before done preserves and marks partial output');
+    unmount();
+  }
+  console.log('PASS: reading earlier messages during a stream and detecting unexpected EOF');
+}
+
 async function main() {
+  await testTurns();
   /* --- 1. every row carries a three-dot menu ------------------------------ */
   {
     const session = mount();

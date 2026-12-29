@@ -166,6 +166,8 @@ window.__ModuleLoader__.load({
       'fork.suffix': '分叉',
       'toast.forked': '已分叉到新对话',
       'action.regenerate': '重新生成',
+      'action.regenerateFork': '在新对话中重新生成',
+      'action.retryFork': '在新对话中重试',
       'action.attach': '上传图片或文件',
       'action.jumpBottom': '回到底部',
       'action.voice': '语音输入',
@@ -281,6 +283,8 @@ window.__ModuleLoader__.load({
       'toast.imageUnsupported': '图片读取失败',
       'toast.fileLimit': '最多附带 50 个文件',
       'toast.network': '服务未响应，请稍后重试',
+      'error.incomplete': '回答中断，请重试',
+      'error.empty': '模型没有返回回答，请重试',
       'transcribing': '识别中…',
       'search.running': '正在搜索网页…',
       'search.failed': '联网搜索暂不可用',
@@ -373,6 +377,8 @@ window.__ModuleLoader__.load({
       'fork.suffix': 'fork',
       'toast.forked': 'Forked into a new conversation',
       'action.regenerate': 'Regenerate',
+      'action.regenerateFork': 'Regenerate in a new conversation',
+      'action.retryFork': 'Retry in a new conversation',
       'action.attach': 'Attach image or file',
       'action.jumpBottom': 'Jump to bottom',
       'action.voice': 'Voice input',
@@ -488,6 +494,8 @@ window.__ModuleLoader__.load({
       'toast.imageUnsupported': 'Could not read this image',
       'toast.fileLimit': 'At most 50 attachments',
       'toast.network': 'The service did not respond — try again',
+      'error.incomplete': 'The response was interrupted. Please retry.',
+      'error.empty': 'The model returned no answer. Please retry.',
       'transcribing': 'Transcribing…',
       'search.running': 'Searching the web…',
       'search.failed': 'Web search is unavailable',
@@ -4321,10 +4329,11 @@ window.__ModuleLoader__.load({
       const [contextWindow, setContextWindow] = useState(function () {
         return loadContextWindow();
       });
-      /** 用量明细面板：'turn' | 'context' | null。 */
+      /** 单轮面板绑定被点击的消息；会话和上下文面板按当前会话计算。 */
       const [usagePanel, setUsagePanel] = useState(null);
 
       const bodyRef = useRef(null);
+      const followBottomRef = useRef(true);
       const jumpTimerRef = useRef(0);
       const [showJump, setShowJump] = useState(false);
       const findInputRef = useRef(null);
@@ -4499,7 +4508,10 @@ window.__ModuleLoader__.load({
           let ttftCount = 0;
           let timedOutput = 0;
           for (const message of activeThread.messages) {
-            if (message.role === 'user') rounds += 1;
+            if (message.role === 'user') {
+              rounds += 1;
+              continue;
+            }
             const totals = usageTotals(message.usage);
             if (totals !== null) {
               tokens += totals.input + totals.output;
@@ -4508,17 +4520,20 @@ window.__ModuleLoader__.load({
               uncached += totals.uncached;
               output += totals.output;
             }
+            if (message.error || message.stopped) continue;
             const elapsed = Number(message.elapsed);
             if (!Number.isFinite(elapsed) || elapsed <= 0) continue;
             modelMs += elapsed;
-            if (totals !== null) timedOutput += totals.output;
             const ttft = Number(message.ttft);
-            if (Number.isFinite(ttft) && ttft > 0 && ttft < elapsed) {
+            if (Number.isFinite(ttft) && ttft > 0 && ttft <= elapsed) {
               ttftSum += ttft;
               ttftCount += 1;
-              genMs += elapsed - ttft;
-            } else {
-              genMs += elapsed;
+            }
+            // Only pair output with time from the same measured turns.
+            const duration = elapsed - (Number.isFinite(ttft) && ttft > 0 ? ttft : 0);
+            if (totals !== null && totals.output > 0 && duration > 0) {
+              timedOutput += totals.output;
+              genMs += duration;
             }
           }
           return {
@@ -4783,17 +4798,32 @@ window.__ModuleLoader__.load({
 
       useEffect(
         function () {
+          followBottomRef.current = true;
+          if (jumpTimerRef.current) clearTimeout(jumpTimerRef.current);
+          jumpTimerRef.current = 0;
+        },
+        [activeId],
+      );
+
+      // Keep following new tokens until the reader deliberately scrolls up.
+      useEffect(
+        function () {
           const element = bodyRef.current;
           if (!element) return;
+          if (!followBottomRef.current) {
+            setShowJump(element.scrollHeight - element.scrollTop - element.clientHeight > 240);
+            return;
+          }
           element.scrollTop = element.scrollHeight;
           setShowJump(false);
         },
-        [threads, activeId],
+        [activeId, activeThread?.messages],
       );
       /** 消息区滚离底部超过一屏时显示「回到底部」，点击后线性滚回。 */
       const syncJumpButton = function (element) {
         if (!element) return;
         const distance = element.scrollHeight - element.scrollTop - element.clientHeight;
+        if (Number.isFinite(distance)) followBottomRef.current = distance <= 32;
         setShowJump(Number.isFinite(distance) && distance > 240);
       };
 
@@ -4803,6 +4833,7 @@ window.__ModuleLoader__.load({
         const start = element.scrollTop;
         const target = element.scrollHeight - element.clientHeight;
         if (!Number.isFinite(target) || target <= start) {
+          followBottomRef.current = true;
           setShowJump(false);
           return;
         }
@@ -4811,6 +4842,7 @@ window.__ModuleLoader__.load({
           typeof window.matchMedia === 'function' &&
           window.matchMedia('(prefers-reduced-motion: reduce)').matches;
         if (reduceMotion) {
+          followBottomRef.current = true;
           element.scrollTop = target;
           setShowJump(false);
           return;
@@ -4820,11 +4852,13 @@ window.__ModuleLoader__.load({
         if (jumpTimerRef.current) clearTimeout(jumpTimerRef.current);
         const tick = function () {
           const progress = Math.min(1, (Date.now() - startedAt) / duration);
-          element.scrollTop = start + (target - start) * progress;
+          const bottom = element.scrollHeight - element.clientHeight;
+          element.scrollTop = start + (bottom - start) * progress;
           if (progress < 1) {
             jumpTimerRef.current = setTimeout(tick, 16);
           } else {
             jumpTimerRef.current = 0;
+            followBottomRef.current = true;
             setShowJump(false);
           }
         };
@@ -4890,8 +4924,8 @@ window.__ModuleLoader__.load({
       const stopSpeaking = useCallback(function () {
         const current = speechRef.current;
         speechRef.current = null;
-        setSpeakingId(null);
         if (current === null) return;
+        setSpeakingId(null);
         try {
           current.controller.abort();
         } catch (error) {
@@ -4903,6 +4937,10 @@ window.__ModuleLoader__.load({
           /* already closed */
         }
       }, []);
+
+      useEffect(function () {
+        return stopSpeaking;
+      }, [activeId, stopSpeaking]);
 
       const scheduleSamples = function (state, samples) {
         if (state.context.state === 'closed') return;
@@ -4943,13 +4981,17 @@ window.__ModuleLoader__.load({
           try {
             context = new Ctor({ sampleRate: 24000 });
           } catch (error) {
-            context = new Ctor();
+            try {
+              context = new Ctor();
+            } catch {
+              showToast(t('toast.ttsFailed'));
+              return;
+            }
           }
           const controller = new AbortController();
           const state = { messageId: message.id, controller: controller, context: context, nextTime: 0, sources: 0 };
           speechRef.current = state;
           setSpeakingId(message.id);
-          let finalText = '';
           try {
             const response = await fetch(API + '/tts', {
               method: 'POST',
@@ -5038,6 +5080,7 @@ window.__ModuleLoader__.load({
       /** Run one model turn against the Host route and fold the NDJSON stream in. */
       const runAssistant = useCallback(
         async function (threadId, history, assistantId, deepThinking, webSearch) {
+          followBottomRef.current = true;
           setThreads(function (previous) {
             return previous.map(function (thread) {
               if (thread.id !== threadId) return thread;
@@ -5052,24 +5095,28 @@ window.__ModuleLoader__.load({
           abortRef.current = controller;
           const startedAt = Date.now();
           let firstTokenAt = 0;
-          const lastUser = history
-            .slice()
-            .reverse()
-            .find(function (message) {
-              return message.role === 'user';
-            });
-          const payload = {
-            thinking: deepThinking === true,
-            search: webSearch === true,
-            ...(modelChoiceRef.current ? { model: modelChoiceRef.current } : {}),
-            query: lastUser && typeof lastUser.text === 'string' ? lastUser.text : '',
-            messages: await Promise.all(
-              history.map(async function (message) {
-                return { role: message.role, text: await composeMessageText(message) };
-              }),
-            ),
-          };
+          let text = '';
+          let reasoning = '';
+          let complete = false;
           try {
+            const lastUser = history
+              .slice()
+              .reverse()
+              .find(function (message) {
+                return message.role === 'user';
+              });
+            const payload = {
+              thinking: deepThinking === true,
+              search: webSearch === true,
+              ...(modelChoiceRef.current ? { model: modelChoiceRef.current } : {}),
+              query: lastUser && typeof lastUser.text === 'string' ? lastUser.text : '',
+              messages: await Promise.all(
+                history.map(async function (message) {
+                  return { role: message.role, text: await composeMessageText(message) };
+                }),
+              ),
+            };
+            if (controller.signal.aborted) return;
             const response = await fetch(`${API}/chat`, {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
@@ -5086,111 +5133,85 @@ window.__ModuleLoader__.load({
               }
               throw new Error(detail || `HTTP ${response.status}`);
             }
-            const reader = response.body.getReader();
-            const decoder = new TextDecoder();
-            let buffered = '';
-            let text = '';
-            let reasoning = '';
-            for (;;) {
-              const step = await reader.read();
-              if (step.done) break;
-              buffered += decoder.decode(step.value, { stream: true });
-              let newline = buffered.indexOf('\n');
-              while (newline >= 0) {
-                const line = buffered.slice(0, newline).trim();
-                buffered = buffered.slice(newline + 1);
-                newline = buffered.indexOf('\n');
-                if (line === '') continue;
-                let frame;
-                try {
-                  frame = JSON.parse(line);
-                } catch (error) {
-                  continue;
+            for await (const frame of readChatFrames(response.body, controller.signal)) {
+              if (controller.signal.aborted) break;
+              if (frame.type === 'text' || frame.type === 'reasoning') {
+                if (typeof frame.text !== 'string' || frame.text === '') continue;
+                if (firstTokenAt === 0) firstTokenAt = Date.now();
+                if (frame.type === 'text') text += frame.text;
+                else reasoning += frame.text;
+                const value = frame.type === 'text' ? text : reasoning;
+                patchMessage(threadId, assistantId, function () {
+                  return { [frame.type]: value };
+                });
+              } else if (frame.type === 'search') {
+                patchMessage(threadId, assistantId, function (current) {
+                  return {
+                    search: {
+                      phase: frame.phase,
+                      sources: frame.sources || (current.search && current.search.sources) || [],
+                      message: frame.message || '',
+                    },
+                  };
+                });
+              } else if (frame.type === 'usage') {
+                patchMessage(threadId, assistantId, function () {
+                  return { usage: frame.usage || null };
+                });
+              } else if (frame.type === 'context') {
+                patchMessage(threadId, assistantId, function () {
+                  return {
+                    context: {
+                      system: Number(frame.system) || 0,
+                      messages: Number(frame.messages) || 0,
+                      tools: Number(frame.tools) || 0,
+                    },
+                  };
+                });
+              } else if (frame.type === 'model') {
+                if (typeof frame.contextWindow === 'number' && frame.contextWindow > 0) {
+                  setContextWindow(frame.contextWindow);
+                  saveContextWindow(frame.contextWindow);
                 }
-                if (
-                  firstTokenAt === 0 &&
-                  (frame.type === 'text' || frame.type === 'reasoning' || frame.type === 'search')
-                ) {
-                  firstTokenAt = Date.now();
-                }
-                if (frame.type === 'text') {
-                  text += frame.text;
-                  patchMessage(threadId, assistantId, function () {
-                    return { text: text };
-                  });
-                } else if (frame.type === 'reasoning') {
-                  reasoning += frame.text;
-                  patchMessage(threadId, assistantId, function () {
-                    return { reasoning: reasoning };
-                  });
-                } else if (frame.type === 'search') {
-                  patchMessage(threadId, assistantId, function (current) {
-                    return {
-                      search: {
-                        phase: frame.phase,
-                        sources: frame.sources || (current.search && current.search.sources) || [],
-                        message: frame.message || '',
-                      },
-                    };
-                  });
-                } else if (frame.type === 'usage') {
-                  patchMessage(threadId, assistantId, function () {
-                    return { usage: frame.usage || null };
-                  });
-                } else if (frame.type === 'context') {
-                  patchMessage(threadId, assistantId, function () {
-                    return {
-                      context: {
-                        system: Number(frame.system) || 0,
-                        messages: Number(frame.messages) || 0,
-                        tools: Number(frame.tools) || 0,
-                      },
-                    };
-                  });
-                } else if (frame.type === 'model') {
-                  if (typeof frame.contextWindow === 'number' && frame.contextWindow > 0) {
-                    setContextWindow(frame.contextWindow);
-                    saveContextWindow(frame.contextWindow);
-                  }
-                } else if (frame.type === 'error') {
-                  patchMessage(threadId, assistantId, function () {
-                    return { error: frame.message || t('toast.network') };
-                  });
-                }
+              } else if (frame.type === 'error') {
+                throw new Error(frame.message || t('toast.network'));
+              } else if (frame.type === 'done') {
+                if (frame.reason === 'error') throw new Error(t('toast.network'));
+                if (text.trim() === '') throw new Error(t('error.empty'));
+                complete = true;
+                break;
               }
             }
-            finalText = text;
-            patchMessage(threadId, assistantId, function () {
-              return {};
-            });
+            if (!complete && !controller.signal.aborted) throw new Error(t('error.incomplete'));
           } catch (error) {
-            if (controller.signal.aborted) {
+            if (!controller.signal.aborted) {
+              const detail = error && error.name === 'SyntaxError'
+                ? t('error.incomplete')
+                : error && error.name !== 'TypeError' && error.message
+                  ? error.message
+                  : t('toast.network');
               patchMessage(threadId, assistantId, function () {
-                return { stopped: true };
-              });
-            } else {
-              const message =
-                error && error.name === 'TypeError'
-                  ? t('toast.network')
-                  : error && error.message
-                    ? error.message
-                    : String(error);
-              patchMessage(threadId, assistantId, function () {
-                return { error: message };
+                return { error: detail };
               });
             }
           } finally {
             const elapsedMs = Date.now() - startedAt;
-            patchMessage(threadId, assistantId, function () {
+            const stopped = controller.signal.aborted;
+            patchMessage(threadId, assistantId, function (current) {
               return {
                 elapsed: elapsedMs,
                 ttft: firstTokenAt > 0 ? firstTokenAt - startedAt : 0,
+                ...(stopped ? { stopped: true } : {}),
+                ...(current.search?.phase === 'start' ? { search: null } : {}),
               };
             });
-            abortRef.current = null;
-            setPending(false);
-            if (autoReadRef.current && !controller.signal.aborted && finalText.trim() !== '' && speakRef.current !== null) {
-              speakRef.current({ id: assistantId, role: 'assistant', text: finalText });
+            // A stopped request can finish after the next turn has already begun.
+            if (abortRef.current === controller) {
+              abortRef.current = null;
+              setPending(false);
+              if (complete && !stopped && autoReadRef.current && speakRef.current !== null) {
+                speakRef.current({ id: assistantId, role: 'assistant', text: text });
+              }
             }
           }
         },
@@ -5258,24 +5279,6 @@ window.__ModuleLoader__.load({
         [draft, attachments, pending, activeId, threads, runAssistant, t, thinking, search, setDraftFor],
       );
 
-      const regenerate = useCallback(
-        function () {
-          if (!activeThread || pending) return;
-          const messages = activeThread.messages;
-          let cut = messages.length;
-          while (cut > 0 && messages[cut - 1].role === 'assistant') cut -= 1;
-          const kept = messages.slice(0, cut);
-          setThreads(function (previous) {
-            return previous.map(function (thread) {
-              if (thread.id !== activeThread.id) return thread;
-              return Object.assign({}, thread, { messages: kept });
-            });
-          });
-          runAssistant(activeThread.id, kept, newId('a'), thinking, search);
-        },
-        [activeThread, pending, runAssistant, thinking, search],
-      );
-
       const stop = useCallback(function () {
         if (abortRef.current) abortRef.current.abort();
         setPending(false);
@@ -5290,8 +5293,7 @@ window.__ModuleLoader__.load({
             return message.id === messageId;
           });
           if (index < 0) return;
-          if (abortRef.current) abortRef.current.abort();
-          setPending(false);
+          stop();
           const edited = Object.assign({}, thread.messages[index], { text: text });
           const history = thread.messages.slice(0, index).concat(edited);
           setThreads(function (previous) {
@@ -5302,18 +5304,17 @@ window.__ModuleLoader__.load({
           });
           runAssistant(thread.id, history, newId('a'), thinking, search);
         },
-        [activeThread, thinking, search, runAssistant],
+        [activeThread, thinking, search, runAssistant, stop],
       );
 
-      /** 从某条回答分叉：把到该条为止的消息复制成新会话，接着换个方向继续问。 */
+      /** Fork through the chosen answer, or just its question for a historical retry. */
       const forkThread = useCallback(
         function (messageId) {
           const source = activeThread;
           if (!source) return;
-          const index = source.messages.findIndex(function (message) {
-            return message.id === messageId;
-          });
+          const index = source.messages.findIndex((message) => message.id === messageId);
           if (index < 0) return;
+          stop();
           const messages = source.messages.slice(0, index + 1).map(function (message) {
             return Object.assign({}, message, { id: newId('m') });
           });
@@ -5328,8 +5329,35 @@ window.__ModuleLoader__.load({
           setActiveId(forked.id);
           saveNow(next, forked.id);
           showToast(t('toast.forked'));
+          return forked;
         },
-        [activeThread, threads, t, saveNow, showToast],
+        [activeThread, threads, t, saveNow, showToast, stop],
+      );
+
+      const regenerate = useCallback(
+        function (messageId) {
+          if (!activeThread || pending) return;
+          const messages = activeThread.messages;
+          const index = messages.findIndex((message) => message.id === messageId);
+          if (index < 1 || messages[index].role !== 'assistant') return;
+          let question = index - 1;
+          while (question >= 0 && messages[question].role !== 'user') question -= 1;
+          if (question < 0) return;
+          if (index !== messages.length - 1 || question !== index - 1) {
+            const fork = forkThread(messages[question].id);
+            if (fork) runAssistant(fork.id, fork.messages, newId('a'), thinking, search);
+            return;
+          }
+          const kept = messages.slice(0, index);
+          setThreads(function (previous) {
+            return previous.map(function (thread) {
+              if (thread.id !== activeThread.id) return thread;
+              return Object.assign({}, thread, { messages: kept });
+            });
+          });
+          runAssistant(activeThread.id, kept, newId('a'), thinking, search);
+        },
+        [activeThread, pending, forkThread, runAssistant, thinking, search],
       );
 
       const copy = function (message) {
@@ -5503,6 +5531,10 @@ window.__ModuleLoader__.load({
       };
 
       const select = function (id) {
+        if (id === activeId) {
+          closeDrawer();
+          return;
+        }
         if (abortRef.current) abortRef.current.abort();
         setPending(false);
         setActiveId(id);
@@ -5514,8 +5546,7 @@ window.__ModuleLoader__.load({
       const dropThreads = useCallback(
         function (ids) {
           if (ids.length === 0) return;
-          if (abortRef.current) abortRef.current.abort();
-          setPending(false);
+          if (ids.includes(activeId)) stop();
           const next = threads.filter(function (thread) {
             return ids.indexOf(thread.id) < 0;
           });
@@ -5533,7 +5564,7 @@ window.__ModuleLoader__.load({
             return removed ? kept : previous;
           });
         },
-        [threads, activeId, saveNow],
+        [threads, activeId, saveNow, stop],
       );
 
       /** 删除一律先弹二次确认，确认后才真正丢弃（不可恢复）。 */
@@ -5953,7 +5984,7 @@ window.__ModuleLoader__.load({
               title: t('stats.sessionTitle'),
               'aria-haspopup': 'dialog',
               onClick: function () {
-                setUsagePanel('session');
+                setUsagePanel({ kind: 'session' });
               },
             },
             t('stats.rounds').replace('{count}', String(threadStats.rounds)),
@@ -5971,7 +6002,7 @@ window.__ModuleLoader__.load({
               title: t('stats.tokensTitle'),
               'aria-haspopup': 'dialog',
               onClick: function () {
-                setUsagePanel('tokens');
+                setUsagePanel({ kind: 'tokens' });
               },
             },
             t('stats.tokens').replace('{count}', formatTokenCount(threadStats.tokens)),
@@ -5994,7 +6025,7 @@ window.__ModuleLoader__.load({
               title: t('stats.tokensTitle'),
               'aria-haspopup': 'dialog',
               onClick: function () {
-                setUsagePanel('tokens');
+                setUsagePanel({ kind: 'tokens' });
               },
             },
             t('stats.cache').replace('{percent}', String(threadStats.cacheHit)),
@@ -6009,7 +6040,7 @@ window.__ModuleLoader__.load({
               occupancy: occupancy,
               t: t,
               onOpen: function () {
-                setUsagePanel('context');
+                setUsagePanel({ kind: 'context' });
               },
             });
       const statsEmpty = statsLeft.length === 0 && statsMiddle.length === 0 && statsMeter === null;
@@ -6298,7 +6329,7 @@ window.__ModuleLoader__.load({
        */
       const renderUsagePanel = function () {
         if (usagePanel === null) return null;
-        const kind = usagePanel;
+        const kind = usagePanel.kind;
         const title =
           kind === 'turn'
             ? t('usage.panelTurn')
@@ -6362,9 +6393,11 @@ window.__ModuleLoader__.load({
             [t('usage.cacheRead'), formatExact(threadStats.cacheRead)],
             [t('usage.output'), formatExact(threadStats.output)],
           ]);
-        } else if (kind === 'turn' && activeUsage !== null) {
-          const totals = activeUsage.totals;
-          const rows = [
+        } else if (kind === 'turn') {
+          const message = activeThread?.messages.find((item) => item.id === usagePanel.messageId);
+          const totals = usageTotals(message?.usage);
+          if (!totals) return null;
+          body = renderRows([
             [t('usage.uncached'), formatTokenCount(totals.uncached)],
             [t('usage.cacheRead'), formatTokenCount(totals.cacheRead)],
             [t('usage.cacheWrite'), formatTokenCount(totals.cacheWrite)],
@@ -6375,19 +6408,7 @@ window.__ModuleLoader__.load({
             ],
             [t('usage.cacheHit'), totals.cacheHit === null ? '—' : totals.cacheHit + '%'],
             [t('usage.total'), formatTokenCount(totals.input + totals.output)],
-          ];
-          body = h(
-            'dl',
-            { className: 'cd-usage-rows' },
-            rows.map(function (row, index) {
-              return h(
-                'div',
-                { key: index, className: 'cd-usage-row' },
-                h('dt', null, row[0]),
-                h('dd', null, row[1]),
-              );
-            }),
-          );
+          ]);
         } else if (kind === 'context' && occupancy !== null) {
           const breakdown = activeUsage === null ? null : activeUsage.context;
           const parts =
@@ -6535,6 +6556,10 @@ window.__ModuleLoader__.load({
               );
             }
             const streaming = pending && last && last.id === message.id;
+            const historical = message !== last;
+            const retry = function () {
+              regenerate(message.id);
+            };
             const waiting = streaming && message.text === '' && !message.reasoning && !message.search;
             const turnUsage = usageTotals(message.usage);
             return h(
@@ -6581,9 +6606,9 @@ window.__ModuleLoader__.load({
                           {
                             type: 'button',
                             className: 'cd-retry',
-                            onClick: regenerate,
+                            onClick: retry,
                           },
-                          t('action.retry'),
+                          t(historical ? 'action.retryFork' : 'action.retry'),
                         ),
                   )
                 : null,
@@ -6604,7 +6629,7 @@ window.__ModuleLoader__.load({
                           ? ' · ' + t('usage.reasoning') + ' ' + formatTokenCount(turnUsage.reasoning)
                           : ''),
                       onClick: function () {
-                        setUsagePanel('turn');
+                        setUsagePanel({ kind: 'turn', messageId: message.id });
                       },
                     },
                     '↑ ' + formatTokenCount(turnUsage.input) + ' · ↓ ' + formatTokenCount(turnUsage.output),
@@ -6618,9 +6643,10 @@ window.__ModuleLoader__.load({
                       {
                         type: 'button',
                         className: 'cd-act',
-                        title: t('action.regenerate'),
-                        'aria-label': t('action.regenerate'),
-                        onClick: regenerate,
+                        title: t(historical ? 'action.regenerateFork' : 'action.regenerate'),
+                        'aria-label': t(historical ? 'action.regenerateFork' : 'action.regenerate'),
+                        disabled: pending,
+                        onClick: retry,
                       },
                       h(Icon, { name: 'refresh', size: 16 }),
                     ),
@@ -6947,6 +6973,31 @@ window.__ModuleLoader__.load({
               },
             }),
       );
+    }
+
+    /** Network chunks can split a UTF-8 character or end without a trailing LF. */
+    async function* readChatFrames(body, signal) {
+      const reader = body.getReader();
+      const decoder = new TextDecoder();
+      let buffered = '';
+      try {
+        while (!signal.aborted) {
+          const step = await reader.read();
+          if (signal.aborted) return;
+          buffered += step.done ? decoder.decode() + '\n' : decoder.decode(step.value, { stream: true });
+          const lines = buffered.split('\n');
+          buffered = lines.pop();
+          for (const line of lines) {
+            if (signal.aborted) return;
+            if (line.trim() === '') continue;
+            const frame = JSON.parse(line);
+            if (frame && typeof frame.type === 'string') yield frame;
+          }
+          if (step.done) return;
+        }
+      } finally {
+        reader.releaseLock?.();
+      }
     }
 
     /** Fold attached file text into the one user turn the model receives. */
