@@ -9,6 +9,7 @@ Every version keeps a Chinese and an English section together; `scripts/release-
 
 **安装或升级后请重启 DSH**，让 Host 和界面同时更新。
 
+- 安装清单新增对 DSH Desktop 0.4.0-rc.2 的支持，保留原有的 0.2.x 兼容范围
 - 重新生成或重试较早的回答时，插件从对应提问分叉，保留原对话的后续消息。最后一轮仍可原地重新生成
 - 修复流式回答结束时报错、自动朗读失败，以及旧请求结束时新请求的停止按钮消失的问题。断流保留已收到的文字并提供重试
 - 生成期间上翻阅读时保持滚动位置。单轮用量跟随点击的回答，统计首 token 时间时排除搜索状态，输出速度只使用有计时和输出记录的轮次
@@ -21,6 +22,7 @@ Every version keeps a Chinese and an English section together; `scripts/release-
 
 **Restart DSH after installing or upgrading** to load the new Host and UI together.
 
+- The bundle now accepts DSH Desktop 0.4.0-rc.2 alongside the existing 0.2.x range.
 - Regenerating or retrying an earlier answer forks from its question and preserves later messages. The latest answer still regenerates in place.
 - Fixed stream completion, auto-read and cancellation races. Interrupted answers keep their partial text and offer a retry.
 - Scrolling up pauses automatic following. Usage panels show the selected turn. Search status no longer counts as a first token, and output speed pairs tokens with measured durations.

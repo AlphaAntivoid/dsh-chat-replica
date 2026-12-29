@@ -169,7 +169,8 @@ chat_sessions/<uuid>_files/ attachments and images
 ## Requirements
 
 - A DSH installation with the Web UI and plugin system (Desktop build, or a `dsh` web profile)
-- **DSH ≥ 0.2.1-rc.2** (`engines.dsh` is `>=0.2.1-rc.2 <0.3.0`). On 0.2.1-rc.2 we verified
+- **DSH 0.2.x from 0.2.1-rc.2, or 0.4.0-rc.2** (`engines.dsh` is `>=0.2.1-rc.2 <0.3.0 || 0.4.0-rc.2`).
+  On 0.2.1-rc.2 we verified
   `llm.listProviders` / `llm.listModels` / `llm.resolveModelInfo`, `agentDefaultModel.currentSelection` and
   prefix route registration. If an addition from a later release is missing, the matching feature degrades
   silently (for example, without a model catalog the picker only offers "Use default")

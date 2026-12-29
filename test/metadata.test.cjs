@@ -37,6 +37,7 @@ if (pkg) {
   requireFile('client.js', 'browser half');
   requireFile('index.js', 'host half');
   requireFile('README.md', 'readme');
+  requireFile('README.en.md', 'English readme');
   requireFile('LICENSE', 'license');
 
   const clientPath = path.join(ROOT, 'client.js');
@@ -61,8 +62,21 @@ if (pkg) {
   if (!pkg.dsh || !pkg.dsh.client || !pkg.dsh.client.platform) {
     failures.push('package.json is missing dsh.client.platform');
   }
-  if (!pkg.engines || !pkg.engines.dsh) {
+  if (typeof pkg.engines?.dsh !== 'string' || !pkg.engines.dsh.trim()) {
     failures.push('package.json should declare engines.dsh so incompatible DSH versions refuse the install');
+  } else {
+    // A prerelease is excluded by ordinary stable-version ranges. Keep the
+    // tested desktop build explicit without admitting untested host versions.
+    const alternatives = pkg.engines.dsh.split('||').map((part) => part.trim());
+    for (const target of ['>=0.2.1-rc.2 <0.3.0', '0.4.0-rc.2']) {
+      if (!alternatives.includes(target)) failures.push('engines.dsh is missing ' + target);
+    }
+    for (const readme of ['README.md', 'README.en.md']) {
+      const file = path.join(ROOT, readme);
+      if (fs.existsSync(file) && !fs.readFileSync(file, 'utf8').includes('`' + pkg.engines.dsh + '`')) {
+        failures.push(readme + ' should document the current engines.dsh range');
+      }
+    }
   }
   if (!Array.isArray(pkg.files) || !pkg.files.includes('docs')) {
     failures.push('package.json files should include "docs" for the plugin detail page');
